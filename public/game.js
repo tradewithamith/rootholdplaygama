@@ -657,20 +657,33 @@ const Audio = {
   ctx: null, master: null, limiter: null, probe: null, sfxBus: null, musicBus: null, ambientBus: null,
   muted: false, platformMuted: false, adMuted: false, started: false, _activated: false,
   sfxEnds: [], bad: 0, lastRebuild: 0, _wdTimer: 0,
+  canResume() {
+    const platformPaused = typeof Platform !== 'undefined' && !!Platform._platformPaused;
+    return !(this.adMuted || this.platformMuted || document.hidden || platformPaused);
+  },
+  isOutputEnabled() {
+    return !(this.muted || this.platformMuted || this.adMuted);
+  },
   markActivated() { this._activated = true; },
   init() {
     if (IS_MOBILE && !this._activated) return;
     if (this.ctx) {
-      if (!this.adMuted && !document.hidden && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+      if (this.canResume() && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+      else if (!this.canResume() && this.ctx.state === 'running') this.suspend();
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     try { this.ctx = new AC(); } catch (e) { return; }
     this.ctx.onstatechange = () => {
-      if (this.ctx && this.ctx.state === 'running') this.applyMute();
+      if (!this.ctx) return;
+      if (this.ctx.state === 'running') {
+        this.applyMute();
+        if (!this.canResume()) this.suspend();
+      }
     };
-    if (!this.adMuted && !document.hidden && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    if (this.canResume() && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    else if (!this.canResume() && this.ctx.state === 'running') this.suspend();
     this.noiseBuf = this.ctx.createBuffer(1, this.ctx.sampleRate * 2, this.ctx.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -691,15 +704,16 @@ const Audio = {
     }
     this.buildGraph();
     this.applyMute();
+    if (!this.canResume()) this.suspend();
     this.startMusic();
     WeatherAudio.init(this.ctx, this.ambientBus, this.pinkBuf);
     clearInterval(this._wdTimer);
     this._wdTimer = setInterval(() => this.watchdog(), 1000);
   },
   resume() {
-    if (this.adMuted || document.hidden) return;
+    if (!this.canResume()) return;
     if (!this.ctx && this._activated) this.init();
-    if (this.ctx && this.ctx.state !== 'running' && (this._activated || !IS_MOBILE)) this.ctx.resume().catch(() => {});
+    if (this.ctx && this.canResume() && this.ctx.state !== 'running' && (this._activated || !IS_MOBILE)) this.ctx.resume().catch(() => {});
   },
   suspend() {
     if (this.ctx && this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
@@ -724,7 +738,9 @@ const Audio = {
     this.sfxLimiter.threshold.value = -14; this.sfxLimiter.knee.value = 8; this.sfxLimiter.ratio.value = 12; this.sfxLimiter.attack.value = 0.002; this.sfxLimiter.release.value = 0.14;
     this.musicLimiter = c.createDynamicsCompressor();
     this.musicLimiter.threshold.value = -2; this.musicLimiter.knee.value = 6; this.musicLimiter.ratio.value = 4; this.musicLimiter.attack.value = 0.006; this.musicLimiter.release.value = 0.16;
-    this.master = c.createGain(); this.master.connect(this.limiter); this.limiter.connect(c.destination);
+    this.master = c.createGain();
+    this.master.gain.value = this.isOutputEnabled() ? 1 : 0;
+    this.master.connect(this.limiter); this.limiter.connect(c.destination);
     this.sfxBus = c.createGain(); this.sfxBus.gain.value = 0.6 * Settings.sfx; this.sfxBus.connect(this.sfxLimiter); this.sfxLimiter.connect(this.master);
     this.ambientBus = c.createGain(); this.ambientBus.gain.value = 0.85; this.ambientBus.connect(this.sfxBus);
     this.musicBus = c.createGain(); this.musicBus.gain.value = 0.5 * Settings.music; this.musicBus.connect(this.musicLimiter); this.musicLimiter.connect(this.master);
@@ -734,11 +750,18 @@ const Audio = {
   // Only rebuild on true NaN/Infinity runaway after 2 consecutive checks, never on loud battle transients.
   watchdog() {
     const c = this.ctx; if (!c) return;
-    if (c.state !== 'running' && !document.hidden && !this.adMuted) {
+    if (!this.canResume()) {
+      if (c.state === 'running') {
+        this.applyMute();
+        this.suspend();
+      }
+      return;
+    }
+    if (c.state !== 'running') {
       if (this._activated || !IS_MOBILE) c.resume().catch(() => {});
       return;
     }
-    if (document.hidden || this.adMuted || c.state !== 'running') return;
+    if (!this.isOutputEnabled()) return;
     this.probe.getFloatTimeDomainData(this.probeBuf);
     let broken = false;
     for (let i = 0; i < this.probeBuf.length; i += 4) {
@@ -773,23 +796,41 @@ const Audio = {
   },
   applyMute() {
     if (!this.master || !this.ctx) return;
-    const on = !(this.muted || this.platformMuted || this.adMuted);
-    this.master.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.03);
-    this.sfxBus.gain.setTargetAtTime(0.6 * Settings.sfx, this.ctx.currentTime, 0.06);
-    this.musicBus.gain.setTargetAtTime(0.5 * Settings.music, this.ctx.currentTime, 0.08);
+    const on = this.isOutputEnabled();
+    const now = this.ctx.currentTime;
+    if (typeof this.master.gain.cancelScheduledValues === 'function') this.master.gain.cancelScheduledValues(now);
+    if (on) {
+      this.master.gain.setTargetAtTime(1, now, 0.03);
+    } else if (typeof this.master.gain.setValueAtTime === 'function') {
+      this.master.gain.setValueAtTime(0, now);
+    } else {
+      this.master.gain.value = 0;
+    }
+    this.sfxBus.gain.setTargetAtTime(0.6 * Settings.sfx, now, 0.06);
+    this.musicBus.gain.setTargetAtTime(0.5 * Settings.music, now, 0.08);
+  },
+  setPlatformMuted(flag) {
+    this.platformMuted = !!flag;
+    this.applyMute();
+    if (!this.ctx) return;
+    if (this.platformMuted) {
+      this.suspend();
+    } else if (this.canResume() && this.ctx.state !== 'running' && (this._activated || !IS_MOBILE)) {
+      this.ctx.resume().catch(() => {});
+    }
   },
   setAdMuted(flag) {
     this.adMuted = !!flag;
     this.applyMute();
     if (!this.ctx) return;
     if (this.adMuted && this.ctx.state === 'running') {
-      this.ctx.suspend().catch(() => {});
-    } else if (!this.adMuted && !document.hidden && this.ctx.state !== 'running') {
+      this.suspend();
+    } else if (this.canResume() && this.ctx.state !== 'running' && (this._activated || !IS_MOBILE)) {
       this.ctx.resume().catch(() => {});
     }
   },
   tone(freq, dur, { type = 'sine', vol = 0.3, slide = 0, delay = 0, bus } = {}) {
-    if (!this.ctx || !Number.isFinite(freq) || freq <= 0) return;
+    if (!this.ctx || !this.isOutputEnabled() || !Number.isFinite(freq) || freq <= 0) return;
     const isMusic = bus === this.musicBus;
     if (!isMusic && Game.mode === 'battle' && this.ctx.state !== 'running') return;
     if (!isMusic && this.busy(18)) return;
@@ -809,7 +850,7 @@ const Audio = {
     o.start(t); o.stop(end);
   },
   noise(dur, { vol = 0.3, freq = 900, q = 0.8, type = 'bandpass', delay = 0, sweep = 0 } = {}) {
-    if (!this.ctx || !this.noiseBuf) return;
+    if (!this.ctx || !this.isOutputEnabled() || !this.noiseBuf) return;
     if (Game.mode === 'battle' && this.ctx.state !== 'running') return;
     if (this.busy(18)) return;
     const d = Math.max(0.02, dur), v = Math.max(0.0002, vol);
@@ -831,7 +872,7 @@ const Audio = {
   _last: {},
   limit(key, ms) { const n = performance.now(); if (this._last[key] && n - this._last[key] < ms) return false; this._last[key] = n; return true; },
   sfx(name) {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.isOutputEnabled()) return;
     if (Game.mode === 'battle' && Game.speed > 1 && ['hit', 'splat', 'chew', 'clash', 'spit', 'sting', 'resin', 'beam'].includes(name) && Math.random() < 1 - 1 / Game.speed) return;
     switch (name) {
       case 'click': this.tone(660, 0.06, { type: 'triangle', vol: 0.12 }); break;
@@ -1178,7 +1219,7 @@ const Music = {
   },
   tick() {
     if (!this.ctx) return;
-    if (this.ctx.state !== 'running') return;
+    if (this.ctx.state !== 'running' || !Audio.isOutputEnabled()) return;
     const w = this.desired();
     if (!this.cur || this.cur.name !== w) this.play(w);
     const s = this.cur, d = s.def, stepDur = 60 / d.bpm / d.sub;
@@ -1388,7 +1429,7 @@ const Ambience = {
     const bird = () => {
       if (myGen !== this.gen) return;
       const calm = Game.mode === 'menu' || Game.mode === 'build';
-      if (calm && ctx.state === 'running' && this.g) {
+      if (calm && ctx.state === 'running' && this.g && Audio.isOutputEnabled()) {
         const t = ctx.currentTime, base = 2200 + Math.random() * 1800, n = 2 + (Math.random() * 4 | 0);
         for (let i = 0; i < n; i++) {
           const o = ctx.createOscillator(), e = ctx.createGain(), tt = t + i * (0.09 + Math.random() * 0.05);
@@ -1695,9 +1736,15 @@ const Platform = {
     this._listenersBound = true;
     try {
       if (sdk.platform && typeof sdk.platform.on === 'function') {
-        sdk.platform.on(this._ev('AUDIO_STATE_CHANGED', 'audio_state_changed'), (isEnabled) => {
-          Audio.platformMuted = !isEnabled;
-          Audio.applyMute();
+        sdk.platform.on(this._ev('AUDIO_STATE_CHANGED', 'audio_state_changed'), (payload) => {
+          let enabled;
+          if (typeof payload === 'boolean') enabled = payload;
+          else if (payload && typeof payload === 'object' && typeof payload.isAudioEnabled === 'boolean') enabled = payload.isAudioEnabled;
+          else if (payload && typeof payload === 'object' && typeof payload.isEnabled === 'boolean') enabled = payload.isEnabled;
+          else if (sdk.platform && typeof sdk.platform.isAudioEnabled === 'boolean') enabled = sdk.platform.isAudioEnabled;
+          else return;
+          if (enabled && sdk.platform && sdk.platform.isAudioEnabled === false) enabled = false;
+          Audio.setPlatformMuted(!enabled);
         });
         sdk.platform.on(this._ev('PAUSE_STATE_CHANGED', 'pause_state_changed'), (isPaused) => {
           this._platformPaused = !!isPaused;
@@ -1741,54 +1788,109 @@ const Platform = {
       }
     } catch (e) { /* listener registration error ignored */ }
   },
-  init() {
-    if (this._initPromise) return this._initPromise;
-    this._initPromise = (async () => {
-      let sdk = window.bridge || null;
-      if (!sdk) {
-        const tag = document.querySelector('script[src*="playgama-bridge"]');
-        if (tag && !tag.dataset.pgDone) {
-          await new Promise((res) => {
-            const done = () => { tag.dataset.pgDone = '1'; res(); };
-            tag.addEventListener('load', done, { once: true });
-            tag.addEventListener('error', done, { once: true });
-            setTimeout(done, 2500);
-          });
-          sdk = window.bridge || null;
-        }
+  _sdkInitPromise: null,
+  _lateScriptBound: false,
+  _getBridgeGlobal() {
+    return window.bridge || window.playgamaBridge || null;
+  },
+  _initSdk(sdk) {
+    if (this._sdkInitPromise) return this._sdkInitPromise;
+    if (!sdk || typeof sdk.initialize !== 'function') {
+      console.warn('[Playgama] Bridge SDK unavailable; running in standalone mode.');
+      BootDiag.mark('platform_missing', 'no bridge.initialize', 'warn');
+      this.sdk = null;
+      this.bridgePlatformId = 'standalone';
+      this.adsDisabled = true;
+      this.initialized = true;
+      this._notifyAdState();
+      return Promise.resolve(false);
+    }
+    const slowTimer = setTimeout(() => {
+      if (!this.initialized) {
+        console.warn('[Playgama] Bridge SDK initialization is taking longer than expected; still waiting to report game_ready.');
+        BootDiag.mark('platform_init_slow', 'waiting >8s', 'warn');
       }
-      if (!sdk || typeof sdk.initialize !== 'function') {
-        this.sdk = null;
-        this.bridgePlatformId = 'standalone';
-        this.adsDisabled = true;
-        this.initialized = true;
-        this._notifyAdState();
-        return;
-      }
-      try {
-        // Race-free init: allow slow mobile devices to complete even if UI boot proceeded.
-        const initRes = await withTimeout(sdk.initialize(), 8000, '__pg_timeout');
-        if (initRes === '__pg_timeout') throw new Error('Playgama Bridge init timed out');
+    }, 8000);
+    this._sdkInitPromise = Promise.resolve()
+      .then(() => sdk.initialize())
+      .then(async () => {
+        clearTimeout(slowTimer);
         this.sdk = sdk;
         this.initialized = true;
         this.bridgePlatformId = (sdk.platform && sdk.platform.id) ? String(sdk.platform.id) : 'playgama';
         this.adsDisabled = !PLAYGAMA_ADS_ENABLED;
-        if (sdk.platform && typeof sdk.platform.isAudioEnabled === 'boolean') {
-          Audio.platformMuted = !sdk.platform.isAudioEnabled;
-          Audio.applyMute();
-        }
         this._bindBridgeListeners(sdk);
-        await Store.hydrateFromBridge();
-        // If boot finished while Bridge was still initializing, send GAME_READY now (strictly once).
+        if (sdk.platform && typeof sdk.platform.isAudioEnabled === 'boolean') {
+          Audio.setPlatformMuted(!sdk.platform.isAudioEnabled);
+        }
+        this._notifyAdState();
+        BootDiag.mark('platform_initialized', `id=${this.bridgePlatformId}`);
+        // If boot/menu is already ready, send GAME_READY immediately after initialize() succeeds
+        // rather than blocking behind cloud storage hydration.
         this._trySendGameReady();
-      } catch (e) {
+        try {
+          await Store.hydrateFromBridge();
+          if (sdk.platform && sdk.platform.isAudioEnabled === false) {
+            Audio.setPlatformMuted(true);
+          }
+        } catch (err) {
+          console.warn('[Playgama] Storage hydration failed:', err);
+        }
+        return true;
+      })
+      .catch((e) => {
+        clearTimeout(slowTimer);
+        console.error('[Playgama] Bridge SDK initialization failed:', e);
+        BootDiag.mark('platform_init_failed', (e && e.message) || String(e), 'error');
         this.sdk = null;
         this.bridgePlatformId = 'standalone';
         this.adsDisabled = true;
         this.initialized = true;
-      } finally {
         this._notifyAdState();
+        return false;
+      });
+    return this._sdkInitPromise;
+  },
+  init() {
+    if (this._initPromise) return this._initPromise;
+    this._initPromise = (async () => {
+      let sdk = this._getBridgeGlobal();
+      if (!sdk) {
+        const tag = document.querySelector('script[src*="playgama-bridge"]');
+        if (tag && !tag.dataset.pgDone) {
+          await new Promise((res) => {
+            let timedOut = false;
+            const timer = setTimeout(() => {
+              timedOut = true;
+              if (!tag.dataset.pgDone) {
+                console.warn('[Playgama] Bridge SDK script still loading after 6s; listening for late load.');
+                BootDiag.mark('platform_script_slow', 'waiting >6s', 'warn');
+              }
+              res();
+            }, 6000);
+            tag.addEventListener('load', () => {
+              clearTimeout(timer);
+              tag.dataset.pgDone = '1';
+              if (timedOut) {
+                const lateSdk = this._getBridgeGlobal();
+                if (lateSdk && !this._sdkInitPromise) void this._initSdk(lateSdk);
+              } else {
+                res();
+              }
+            }, { once: true });
+            tag.addEventListener('error', () => {
+              clearTimeout(timer);
+              tag.dataset.pgDone = '1';
+              console.error('[Playgama] Failed to load Bridge SDK script.');
+              BootDiag.mark('platform_script_error', 'script onerror', 'error');
+              if (!timedOut) res();
+            }, { once: true });
+          });
+          sdk = this._getBridgeGlobal();
+          if (!sdk && !tag.dataset.pgDone) return;
+        }
       }
+      await this._initSdk(sdk);
     })();
     return this._initPromise;
   },
@@ -1808,17 +1910,41 @@ const Platform = {
   },
   call(fn) { try { if (this.sdk) fn(this.sdk); } catch (e) { /* ignore */ } },
   sendMessage(msgName, fallback) {
-    this.call((s) => {
-      if (s.platform && typeof s.platform.sendMessage === 'function') {
-        s.platform.sendMessage(this._msg(msgName, fallback));
+    const s = this.sdk;
+    const msg = this._msg(msgName, fallback);
+    if (!s || !s.platform || typeof s.platform.sendMessage !== 'function') {
+      if (msg === 'game_ready') {
+        console.error('[Playgama] Cannot send game_ready: bridge.platform.sendMessage is unavailable.');
+        BootDiag.mark('game_ready_error', 'sendMessage unavailable', 'error');
       }
-    });
+      return false;
+    }
+    try {
+      const p = s.platform.sendMessage(msg);
+      if (p && typeof p.catch === 'function') {
+        p.catch((err) => {
+          console.error(`[Playgama] bridge.platform.sendMessage('${msg}') rejected:`, err);
+          if (msg === 'game_ready') BootDiag.mark('game_ready_error', (err && err.message) || String(err), 'error');
+        });
+      }
+      return true;
+    } catch (err) {
+      console.error(`[Playgama] bridge.platform.sendMessage('${msg}') threw:`, err);
+      if (msg === 'game_ready') BootDiag.mark('game_ready_error', (err && err.message) || String(err), 'error');
+      return false;
+    }
   },
   _trySendGameReady() {
-    if (this._gameReadySent || !this._gameReadyEligible || !this.sdk) return false;
+    if (this._gameReadySent || !this._gameReadyEligible || !this.initialized || !this.sdk) return false;
+    if (!this.sdk.platform || typeof this.sdk.platform.sendMessage !== 'function') {
+      console.error('[Playgama] Cannot send game_ready: bridge.platform.sendMessage is unavailable.');
+      BootDiag.mark('game_ready_error', 'sendMessage unavailable', 'error');
+      return false;
+    }
     this._gameReadySent = true;
-    this.sendMessage('GAME_READY', 'game_ready');
-    return true;
+    const ok = this.sendMessage('GAME_READY', 'game_ready');
+    if (ok) BootDiag.mark('game_ready_sent', `platform=${this.bridgePlatformId}`);
+    return ok;
   },
   markGameReady() {
     this._gameReadyEligible = true;
@@ -9170,10 +9296,52 @@ async function ensureWorldInit() {
 }
 (async function boot() {
   const mobile = IS_MOBILE || isMobile;
+  const waitMenuAssets = () => {
+    if (Home._deferredPortrait) return Promise.resolve();
+    const urls = ['assets/home/bg.webp', 'assets/home/queen.webp'];
+    const loads = urls.map((u) => new Promise((res) => {
+      try {
+        const im = new Image();
+        im.onload = () => res(true);
+        im.onerror = () => res(false);
+        im.src = u;
+        if (im.complete) res(true);
+      } catch (e) { res(false); }
+    }));
+    return withTimeout(Promise.all(loads), 2500, null);
+  };
+  const waitNextPaint = () => new Promise((res) => {
+    if (typeof requestAnimationFrame === 'function') {
+      const t = setTimeout(res, 250);
+      requestAnimationFrame(() => { clearTimeout(t); res(); });
+    } else {
+      res();
+    }
+  });
   try {
     BootDiag.mark('boot_start', `mobile=${mobile} build=${document.body.dataset.build}`);
     loadSettings();
     if (Settings.quality === 'low') Quality.level = 0;
+    // Start Playgama Bridge initialization immediately in parallel with UI/menu boot.
+    const sdkReady = Platform.init().then(() => {
+      checkRotate();
+      BootDiag.mark('platform_ready', `bridge=${Platform.bridgePlatformId}`);
+      if (Platform.sdk) {
+        loadSettings();
+        Audio.applyMute();
+        if (Game.mode === 'menu') {
+          const d = readSave();
+          $('btn-continue').classList.toggle('hidden', !d);
+          $('btn-new').textContent = d ? 'New Game' : 'Start';
+          $('menu-save').textContent = d ? `Saved kingdom: Nest Lv ${d.nest || 1}${d.royal ? ` · Royal Rank ${d.royal}` : ''} · Battle ${d.battle || 1}` : '';
+          UI.refreshMenuUser();
+        }
+      }
+    }).catch((e) => {
+      console.error('[Playgama] Platform init error:', e);
+      BootDiag.mark('platform_error', (e && e.message) || e, 'warn');
+    });
+
     handleViewportChange();
     BootDiag.mark('viewport_ready', `${VIEW_W}x${VIEW_H} tier=${document.documentElement.getAttribute('data-mob-tier') || 'desktop'} dpr=${DPR.toFixed(2)} buf=${canvas3d.width}x${canvas3d.height}`);
     window.addEventListener('resize', handleViewportChange, { passive: true });
@@ -9196,38 +9364,32 @@ async function ensureWorldInit() {
     last = performance.now();
     requestAnimationFrame(frame);
 
-    const sdkReady = Platform.init().then(() => {
-      checkRotate();
-      BootDiag.mark('platform_ready', `bridge=${Platform.bridgePlatformId}`);
-      if (Platform.sdk) {
-        loadSettings();
-        Audio.applyMute();
-        if (Game.mode === 'menu') {
-          const d = readSave();
-          $('btn-continue').classList.toggle('hidden', !d);
-          $('btn-new').textContent = d ? 'New Game' : 'Start';
-          $('menu-save').textContent = d ? `Saved kingdom: Nest Lv ${d.nest || 1}${d.royal ? ` · Royal Rank ${d.royal}` : ''} · Battle ${d.battle || 1}` : '';
-          UI.refreshMenuUser();
-        }
-      }
-    }).catch((e) => { BootDiag.mark('platform_error', (e && e.message) || e, 'warn'); console.warn('platform', e); });
+    let bgThumbsTask = null;
     if (mobile) {
       const hsp = $('home-sparks');
       if (hsp) { hsp.width = 1; hsp.height = 1; }
     } else {
-      try {
-        await ensureWorldInit();
-        if (Game.mode === 'menu') {
-          rebuildNest(true); refreshBuildArea(); setupMoundAnts();
-        }
-      } catch (e) { BootDiag.mark('world_boot_error', (e && e.message) || e, 'warn'); console.warn('world boot', e); }
-      try { await renderThumbnails(); BootDiag.mark('thumbs_done'); } catch (e) { console.warn('thumbs', e); }
+      const worldBoot = (async () => {
+        try {
+          await ensureWorldInit();
+          if (Game.mode === 'menu') {
+            rebuildNest(true); refreshBuildArea(); setupMoundAnts();
+          }
+        } catch (e) { BootDiag.mark('world_boot_error', (e && e.message) || e, 'warn'); console.warn('world boot', e); }
+      })();
       try { Audio.init(); BootDiag.mark('audio_init_done'); } catch (e) { console.warn('audio', e); }
+      // Wait for essential world setup, with a safety cap so slow software WebGL cannot block game_ready.
+      await withTimeout(worldBoot, 5000, null);
+      bgThumbsTask = worldBoot.then(() => renderThumbnails()).then(() => BootDiag.mark('thumbs_done')).catch((e) => console.warn('thumbs', e));
     }
+
+    await waitMenuAssets();
+    await waitNextPaint();
+    // Wait briefly for Bridge init before continuing; if it finishes later, Platform._initSdk sends game_ready immediately.
     await withTimeout(sdkReady, mobile ? 3000 : 4500);
-    // Mark boot ready even if Bridge is still initializing; Platform.init() will flush GAME_READY once ready.
     Platform.markGameReady();
-    BootDiag.mark('boot_complete', `webglLost=${webglLost} cloudLoaded=${!!window.RootholdCloud}`);
+    BootDiag.mark('boot_complete', `webglLost=${webglLost} cloudLoaded=${!!window.RootholdCloud} gameReadySent=${Platform._gameReadySent}`);
+    if (bgThumbsTask) void bgThumbsTask;
   } catch (e) {
     _booting = false;
     BootDiag.mark('boot_failure', (e && e.message) || e, 'error');
