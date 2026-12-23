@@ -1,0 +1,27 @@
+{
+  "advertisement": {
+    "minimumDelayBetweenInterstitial": 60,
+    "interstitial": {
+      "disable": false,
+      "placements": [
+        {
+          "id": "battle_end"
+        }
+      ]
+    },
+    "rewarded": {
+      "placements": [
+        {
+          "id": "shop_coins"
+        },
+        {
+          "id": "daily_double"
+        },
+        {
+          "id": "result_bonus"
+        }
+      ]
+    }
+  },
+  "platforms": {}
+}

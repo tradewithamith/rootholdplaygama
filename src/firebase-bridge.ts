@@ -3,7 +3,6 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInAnonymously,
   signInWithPopup,
   signOut,
   type User,
@@ -145,21 +144,7 @@ function clampInt(v: unknown, min: number, max: number, fallback = min): number 
 }
 
 function detectPlatform(): PlatformId {
-  if (typeof window === 'undefined') return 'web';
-  const w = window as unknown as Record<string, unknown>;
-  const bodyBuild = document.body?.dataset?.build;
-  if (bodyBuild === 'android' || w.Capacitor || w.cordova) {
-    return 'android';
-  }
-  if (bodyBuild === 'steam' || w.steamworks || w.greenworks || /Electron/i.test(navigator.userAgent || '')) {
-    return 'steam';
-  }
-  if (bodyBuild === 'crazygames') return 'crazygames';
-  const sdkEnv = (w.__roothold as { Platform?: { environment?: string } } | undefined)?.Platform?.environment;
-  if (sdkEnv && sdkEnv !== 'disabled') return 'crazygames';
-  if (/crazygames/i.test(document.referrer || '')) {
-    return 'crazygames';
-  }
+  // Independent Playgama web build uses the 'web' platform tag allowed by Firestore rules.
   return 'web';
 }
 
@@ -290,8 +275,6 @@ class RootholdCloudService {
   private hasAccountDoc = false;
   private hasBaseDoc = false;
   private preferredDisplayName = '';
-  private anonAuthBlocked = false;
-  private crazyInitPromise: Promise<{ ok: boolean; user?: ReturnType<RootholdCloudService['getStatus']>; error?: string; blocked?: boolean }> | null = null;
   private lastPublishedSig = '';
   private lastBaseCache: CloudBaseDoc[] = [];
   private lastBaseFetchAt = 0;
@@ -322,10 +305,6 @@ class RootholdCloudService {
     return detectPlatform();
   }
 
-  isCrazyGamesBuild(): boolean {
-    return this.getPlatformTag() === 'crazygames';
-  }
-
   setPreferredName(name: string) {
     const clean = sanitizeName(name, '');
     if (clean && clean !== 'Guest') {
@@ -346,8 +325,6 @@ class RootholdCloudService {
       ready: this.ready,
       signedIn: this.isSignedIn(),
       isAnonymous: !!u?.isAnonymous,
-      isCrazyGames: this.isCrazyGamesBuild(),
-      anonBlocked: this.anonAuthBlocked,
       uid: u?.uid || null,
       displayName: rawName,
       platform: this.getPlatformTag(),
@@ -355,39 +332,7 @@ class RootholdCloudService {
     };
   }
 
-  async ensureCrazyGamesSession(preferredName?: string) {
-    if (preferredName) this.setPreferredName(preferredName);
-    if (this.isSignedIn()) {
-      return { ok: true, user: this.getStatus() };
-    }
-    if (this.crazyInitPromise) return this.crazyInitPromise;
-    this.crazyInitPromise = (async () => {
-      try {
-        const res = await signInAnonymously(auth);
-        this.user = res.user;
-        this.anonAuthBlocked = false;
-        if (res.user) {
-          await this.ensurePrivateAccount(res.user).catch(() => {});
-        }
-        window.dispatchEvent(new CustomEvent('roothold:cloud-auth', { detail: this.getStatus() }));
-        return { ok: true, user: this.getStatus() };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const blocked = msg.includes('operation-not-allowed') || msg.includes('admin-restricted-operation');
-        if (blocked) this.anonAuthBlocked = true;
-        window.dispatchEvent(new CustomEvent('roothold:cloud-auth', { detail: this.getStatus() }));
-        return { ok: false, error: msg, blocked };
-      } finally {
-        this.crazyInitPromise = null;
-      }
-    })();
-    return this.crazyInitPromise;
-  }
-
   async signInWithGoogle() {
-    if (this.isCrazyGamesBuild()) {
-      return this.ensureCrazyGamesSession();
-    }
     try {
       const res = await signInWithPopup(auth, googleProvider);
       this.user = res.user;

@@ -18,9 +18,7 @@ const START_COINS = 400;
 const BS = 1.22;                       // visual scale for 2x2 buildings
 const SAVE_KEY = 'roothold_v5_save', OLD_SAVE_KEY = 'roothold_v4_save', LEGACY_SAVE_KEY = 'roothold_v3_save';
 const SETTINGS_KEY = 'roothold_v3_settings';
-/* CrazyGames leaderboard: paste the 32-byte base64 Encryption Key from the
- * Developer Portal (Leaderboard tab) here once the game is invited to leaderboards. */
-const LB_KEY = '';
+/* Playgama build: platform leaderboard keys are managed by the Playgama portal. */
 
 /* ---- Nest progression (levels 1..100, then Royal Ranks without a cap) ---- */
 const NestCfg = {
@@ -1407,13 +1405,247 @@ const Ambience = {
 };
 
 /* ------------------------------------------------------------------ */
-/* 4. Settings, storage and the CrazyGames SDK bridge                   */
+/* 4. Settings, storage and the Playgama Bridge v2 SDK adapter         */
 /* ------------------------------------------------------------------ */
 const Settings = { music: 0.7, sfx: 0.9, quality: 'auto', numbers: true, tips: true };
+const SAVE_META_KEY = 'roothold_save_meta_v1';
 const Store = {
-  get(k) { try { if (Platform.sdk) return Platform.sdk.data.getItem(k); } catch (e) { /* fall through */ } try { return window.localStorage.getItem(k); } catch (e) { return null; } },
-  set(k, v) { try { if (Platform.sdk) { Platform.sdk.data.setItem(k, v); return; } } catch (e) { /* fall through */ } try { window.localStorage.setItem(k, v); } catch (e) { /* storage blocked */ } },
-  del(k) { try { if (Platform.sdk) { Platform.sdk.data.removeItem(k); return; } } catch (e) { /* */ } try { window.localStorage.removeItem(k); } catch (e) { /* */ } },
+  _keys() {
+    return [SAVE_META_KEY, SAVE_KEY, OLD_SAVE_KEY, LEGACY_SAVE_KEY, SETTINGS_KEY, DAILY_KEY, OLD_DAILY_KEY];
+  },
+  _mem: Object.create(null),
+  _cloudTimers: Object.create(null),
+  _cloudPending: Object.create(null),
+  _hydrated: false,
+  _localResetAt: 0,
+  _saveGen: 0,
+  _safeLocalGet(k) {
+    try { return window.localStorage.getItem(k); } catch (e) { return null; }
+  },
+  _safeLocalSet(k, v) {
+    try { window.localStorage.setItem(k, v); } catch (e) { /* storage blocked */ }
+  },
+  _safeLocalDel(k) {
+    try { window.localStorage.removeItem(k); } catch (e) { /* storage blocked */ }
+  },
+  _storageType() {
+    const s = Platform && Platform.sdk && Platform.sdk.storage;
+    if (!s) return null;
+    try {
+      const def = s.defaultType;
+      if (def && typeof s.isSupported === 'function') {
+        if (s.isSupported(def)) return def;
+        const ls = Platform.sdk.STORAGE_TYPE && Platform.sdk.STORAGE_TYPE.LOCAL_STORAGE;
+        if (ls && s.isSupported(ls)) return ls;
+        return null;
+      }
+      return def || null;
+    } catch (e) { return null; }
+  },
+  _parseMeta(raw) {
+    try {
+      const m = JSON.parse(raw || 'null');
+      if (m && typeof m === 'object') {
+        return {
+          resetAt: Math.max(0, Number(m.resetAt) || 0),
+          saveGen: Math.max(0, Math.floor(Number(m.saveGen) || 0)),
+        };
+      }
+    } catch (e) { /* ignore */ }
+    return { resetAt: 0, saveGen: 0 };
+  },
+  _savedAt(raw) {
+    try {
+      const d = JSON.parse(raw || 'null');
+      return (d && typeof d.savedAt === 'number' && Number.isFinite(d.savedAt)) ? d.savedAt : 0;
+    } catch (e) { return 0; }
+  },
+  _saveScore(raw) {
+    try {
+      const d = JSON.parse(raw || 'null');
+      if (!d || typeof d !== 'object') return -1;
+      const nest = Number(d.nest) || 0;
+      const royal = Number(d.royal) || 0;
+      const battle = Number(d.battle) || 0;
+      const wins = (d.stats && Number(d.stats.wins)) || 0;
+      const coins = Number(d.coins) || 0;
+      return nest * 1e9 + royal * 1e7 + battle * 1e4 + wins * 100 + Math.min(99, coins / 1000);
+    } catch (e) { return -1; }
+  },
+  _dailyTs(raw) {
+    try {
+      const d = JSON.parse(raw || 'null');
+      return (d && typeof d.lastClaimAt === 'number') ? d.lastClaimAt : 0;
+    } catch (e) { return 0; }
+  },
+  getMeta() {
+    const meta = this._parseMeta(this.get(SAVE_META_KEY));
+    if (this._localResetAt > meta.resetAt) meta.resetAt = this._localResetAt;
+    if (this._saveGen > meta.saveGen) meta.saveGen = this._saveGen;
+    return meta;
+  },
+  markReset() {
+    const cur = this.getMeta();
+    const now = Date.now();
+    this._localResetAt = Math.max(now, cur.resetAt + 1);
+    this._saveGen = cur.saveGen + 1;
+    this.set(SAVE_META_KEY, JSON.stringify({ resetAt: this._localResetAt, saveGen: this._saveGen }), true);
+  },
+  get(k) {
+    if (Object.prototype.hasOwnProperty.call(this._mem, k)) return this._mem[k];
+    const lv = this._safeLocalGet(k);
+    if (lv !== null) this._mem[k] = lv;
+    return lv;
+  },
+  set(k, v, immediate = false) {
+    const str = String(v);
+    this._mem[k] = str;
+    this._safeLocalSet(k, str);
+    if (immediate) {
+      this._cloudPending[k] = str;
+      if (this._cloudTimers[k]) {
+        clearTimeout(this._cloudTimers[k]);
+        delete this._cloudTimers[k];
+      }
+      this._sendCloudSet(k);
+    } else {
+      this._queueCloudSet(k, str);
+    }
+  },
+  del(k) {
+    delete this._mem[k];
+    this._safeLocalDel(k);
+    if (this._cloudTimers[k]) {
+      clearTimeout(this._cloudTimers[k]);
+      delete this._cloudTimers[k];
+    }
+    delete this._cloudPending[k];
+    const s = Platform && Platform.sdk && Platform.sdk.storage;
+    if (s && typeof s.delete === 'function') {
+      try {
+        const st = this._storageType();
+        const p = st ? s.delete(k, st) : s.delete(k);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) { /* fallback already deleted locally */ }
+    }
+  },
+  _queueCloudSet(k, str) {
+    this._cloudPending[k] = str;
+    if (this._cloudTimers[k]) clearTimeout(this._cloudTimers[k]);
+    this._cloudTimers[k] = setTimeout(() => {
+      delete this._cloudTimers[k];
+      this._sendCloudSet(k);
+    }, 600);
+  },
+  _sendCloudSet(k) {
+    if (!Object.prototype.hasOwnProperty.call(this._cloudPending, k)) return;
+    const s = Platform && Platform.sdk && Platform.sdk.storage;
+    if (!s || typeof s.set !== 'function') return;
+    const st = this._storageType();
+    if (st === null && s.defaultType) return;
+    const val = this._cloudPending[k];
+    delete this._cloudPending[k];
+    try {
+      const p = st ? s.set(k, val, st) : s.set(k, val);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (e) { /* keep localStorage copy */ }
+  },
+  flushCloud() {
+    for (const k of Object.keys(this._cloudTimers)) {
+      clearTimeout(this._cloudTimers[k]);
+      delete this._cloudTimers[k];
+    }
+    for (const k of Object.keys(this._cloudPending)) {
+      this._sendCloudSet(k);
+    }
+  },
+  async hydrateFromBridge() {
+    if (this._hydrated) return false;
+    const s = Platform && Platform.sdk && Platform.sdk.storage;
+    if (!s || typeof s.get !== 'function') {
+      this._hydrated = true;
+      return false;
+    }
+    let changed = false;
+    try {
+      const keys = this._keys();
+      const st = this._storageType();
+      const rawRes = await withTimeout(st ? s.get(keys, st) : s.get(keys), 3000, null);
+      if (Array.isArray(rawRes)) {
+        const values = Object.create(null);
+        for (let i = 0; i < keys.length; i++) {
+          const cv = rawRes[i];
+          if (cv === null || cv === undefined) continue;
+          values[keys[i]] = typeof cv === 'string' ? cv : JSON.stringify(cv);
+        }
+
+        // Hydrate save metadata first so New Game resets are respected across reloads.
+        const localMeta = this.getMeta();
+        const cloudMeta = this._parseMeta(values[SAVE_META_KEY]);
+        const effectiveResetAt = Math.max(this._localResetAt, localMeta.resetAt, cloudMeta.resetAt);
+        const effectiveSaveGen = Math.max(this._saveGen, localMeta.saveGen, cloudMeta.saveGen);
+        if (cloudMeta.resetAt > localMeta.resetAt || cloudMeta.saveGen > localMeta.saveGen) {
+          this._mem[SAVE_META_KEY] = JSON.stringify({ resetAt: effectiveResetAt, saveGen: effectiveSaveGen });
+          this._safeLocalSet(SAVE_META_KEY, this._mem[SAVE_META_KEY]);
+          this._saveGen = effectiveSaveGen;
+        }
+
+        const allowSaveOverwrite = !this._localResetAt && (typeof Game === 'undefined' || Game.mode === 'menu');
+
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k === SAVE_META_KEY) continue;
+          const cloudStr = values[k];
+          if (cloudStr === undefined) continue;
+          const localStr = this.get(k);
+          let takeCloud = localStr === null;
+
+          if (k === SAVE_KEY) {
+            if (!allowSaveOverwrite) {
+              takeCloud = false;
+            } else {
+              const cloudSavedAt = this._savedAt(cloudStr);
+              const localSavedAt = this._savedAt(localStr);
+              const cloudPredatesReset = effectiveResetAt > 0 && cloudSavedAt < effectiveResetAt;
+              const localPredatesReset = localStr !== null && effectiveResetAt > 0 && localSavedAt < effectiveResetAt;
+
+              if (cloudPredatesReset) {
+                takeCloud = false;
+              } else if (localPredatesReset) {
+                takeCloud = true;
+              } else if (localStr !== null) {
+                if (cloudSavedAt > 0 && localSavedAt > 0) {
+                  takeCloud = cloudSavedAt > localSavedAt
+                    || (cloudSavedAt === localSavedAt && this._saveScore(cloudStr) > this._saveScore(localStr));
+                } else {
+                  takeCloud = this._saveScore(cloudStr) > this._saveScore(localStr);
+                }
+              }
+            }
+            if (!takeCloud && localStr !== null) {
+              this._cloudPending[k] = localStr;
+            }
+          } else if (!takeCloud && k === DAILY_KEY) {
+            takeCloud = this._dailyTs(cloudStr) > this._dailyTs(localStr);
+            if (!takeCloud && this._dailyTs(localStr) > this._dailyTs(cloudStr)) {
+              this._cloudPending[k] = localStr;
+            }
+          }
+
+          if (takeCloud) {
+            this._mem[k] = cloudStr;
+            this._safeLocalSet(k, cloudStr);
+            changed = true;
+          }
+        }
+      }
+      this._hydrated = true;
+      this.flushCloud();
+    } catch (e) {
+      this._hydrated = true;
+    }
+    return changed;
+  },
 };
 function loadSettings() { try { const s = JSON.parse(Store.get(SETTINGS_KEY) || 'null'); if (s) Object.assign(Settings, s); } catch (e) { /* ignore */ } }
 function saveSettings() { Store.set(SETTINGS_KEY, JSON.stringify(Settings)); }
@@ -1430,7 +1662,13 @@ const Platform = {
   sdk: null,
   initialized: false,
   _initPromise: null,
+  _listenersBound: false,
+  _gameReadyEligible: false,
+  _gameReadySent: false,
+  _platformPaused: false,
+  // Keep `environment` as 'disabled' for clean standalone Playgama web mode.
   environment: 'disabled',
+  bridgePlatformId: 'standalone',
   loadingActive: false,
   playing: false,
   adblock: false,
@@ -1443,52 +1681,109 @@ const Platform = {
     return () => this._adHooks.delete(fn);
   },
   _notifyAdState() {
-    const ok = this.canShowAds();
+    const ok = this.canShowRewarded();
     for (const fn of this._adHooks) { try { fn(ok); } catch (e) { /* ignore */ } }
+  },
+  _ev(name, fallback) {
+    return (this.sdk && this.sdk.EVENT_NAME && this.sdk.EVENT_NAME[name]) || fallback;
+  },
+  _msg(name, fallback) {
+    return (this.sdk && this.sdk.PLATFORM_MESSAGE && this.sdk.PLATFORM_MESSAGE[name]) || fallback;
+  },
+  _bindBridgeListeners(sdk) {
+    if (this._listenersBound || !sdk) return;
+    this._listenersBound = true;
+    try {
+      if (sdk.platform && typeof sdk.platform.on === 'function') {
+        sdk.platform.on(this._ev('AUDIO_STATE_CHANGED', 'audio_state_changed'), (isEnabled) => {
+          Audio.platformMuted = !isEnabled;
+          Audio.applyMute();
+        });
+        sdk.platform.on(this._ev('PAUSE_STATE_CHANGED', 'pause_state_changed'), (isPaused) => {
+          this._platformPaused = !!isPaused;
+          if (this._platformPaused) {
+            resetPointerState();
+            Audio.suspend();
+            if (typeof Game !== 'undefined' && Game.mode !== 'menu') Game.paused = true;
+          } else if (!this.adBusy && !document.hidden) {
+            const pauseOpen = $('pause') && !$('pause').classList.contains('hidden');
+            const rotatePaused = typeof Game !== 'undefined' && !!Game._rotatePaused;
+            if (typeof Game !== 'undefined') Game.paused = !!(pauseOpen || rotatePaused);
+            Audio.resume();
+          }
+          this.syncGameplay();
+        });
+      }
+      if (sdk.game && typeof sdk.game.on === 'function') {
+        sdk.game.on(this._ev('VISIBILITY_STATE_CHANGED', 'visibility_state_changed'), (state) => {
+          const val = (state && typeof state === 'object' && state.visibilityState) ? state.visibilityState : state;
+          const hidden = val === 'hidden';
+          if (hidden) {
+            resetPointerState();
+            Audio.suspend();
+            Store.flushCloud();
+            if (typeof Game !== 'undefined' && Game.mode !== 'menu') {
+              saveGame();
+              if ((Game.mode === 'battle' || Game.mode === 'pvp') && !Game.paused && !this.adBusy) UI.openPause();
+            }
+          } else if (!this.adBusy && !this._platformPaused) {
+            Audio.resume();
+          }
+        });
+      }
+      if (sdk.advertisement && typeof sdk.advertisement.on === 'function') {
+        sdk.advertisement.on(this._ev('INTERSTITIAL_STATE_CHANGED', 'interstitial_state_changed'), (state) => {
+          PlaygamaAds._onInterstitialState(state);
+        });
+        sdk.advertisement.on(this._ev('REWARDED_STATE_CHANGED', 'rewarded_state_changed'), (state) => {
+          PlaygamaAds._onRewardedState(state);
+        });
+      }
+    } catch (e) { /* listener registration error ignored */ }
   },
   init() {
     if (this._initPromise) return this._initPromise;
     this._initPromise = (async () => {
-      let sdk = window.CrazyGames && window.CrazyGames.SDK;
+      let sdk = window.bridge || null;
       if (!sdk) {
-        const tag = document.querySelector('script[src*="crazygames-sdk"]');
-        if (tag && !tag.dataset.cgDone) {
+        const tag = document.querySelector('script[src*="playgama-bridge"]');
+        if (tag && !tag.dataset.pgDone) {
           await new Promise((res) => {
-            const done = () => { tag.dataset.cgDone = '1'; res(); };
+            const done = () => { tag.dataset.pgDone = '1'; res(); };
             tag.addEventListener('load', done, { once: true });
             tag.addEventListener('error', done, { once: true });
-            setTimeout(done, 1800);
+            setTimeout(done, 2500);
           });
-          sdk = window.CrazyGames && window.CrazyGames.SDK;
+          sdk = window.bridge || null;
         }
       }
-      if (!sdk) {
-        this.environment = 'disabled';
+      if (!sdk || typeof sdk.initialize !== 'function') {
+        this.sdk = null;
+        this.bridgePlatformId = 'standalone';
         this.adsDisabled = true;
         this.initialized = true;
+        this._notifyAdState();
         return;
       }
       try {
-        const initRes = await withTimeout(sdk.init(), 2500, '__cg_timeout');
-        if (initRes === '__cg_timeout') throw new Error('CrazyGames SDK init timed out');
-        this.initialized = true;
-        this.environment = sdk.environment || 'disabled';
-        if (this.environment === 'disabled') {
-          this.sdk = null;
-          this.adsDisabled = true;
-          return;
-        }
+        // Race-free init: allow slow mobile devices to complete even if UI boot proceeded.
+        const initRes = await withTimeout(sdk.initialize(), 8000, '__pg_timeout');
+        if (initRes === '__pg_timeout') throw new Error('Playgama Bridge init timed out');
         this.sdk = sdk;
-        this.adsDisabled = false;
-        const follow = (s) => { Audio.platformMuted = !!(s && s.muteAudio); Audio.applyMute(); };
-        try {
-          if (sdk.game && sdk.game.settings) follow(sdk.game.settings);
-          if (sdk.game && typeof sdk.game.addSettingsChangeListener === 'function') sdk.game.addSettingsChangeListener(follow);
-        } catch (e) { /* ignore */ }
-        await withTimeout(this.refreshAdblock(), 1500, false);
+        this.initialized = true;
+        this.bridgePlatformId = (sdk.platform && sdk.platform.id) ? String(sdk.platform.id) : 'playgama';
+        this.adsDisabled = !PLAYGAMA_ADS_ENABLED;
+        if (sdk.platform && typeof sdk.platform.isAudioEnabled === 'boolean') {
+          Audio.platformMuted = !sdk.platform.isAudioEnabled;
+          Audio.applyMute();
+        }
+        this._bindBridgeListeners(sdk);
+        await Store.hydrateFromBridge();
+        // If boot finished while Bridge was still initializing, send GAME_READY now (strictly once).
+        this._trySendGameReady();
       } catch (e) {
         this.sdk = null;
-        this.environment = 'disabled';
+        this.bridgePlatformId = 'standalone';
         this.adsDisabled = true;
         this.initialized = true;
       } finally {
@@ -1497,21 +1792,14 @@ const Platform = {
     })();
     return this._initPromise;
   },
-  async refreshAdblock() {
-    if (!CRAZY_ADS_ENABLED || !this.sdk || !this.sdk.ad || typeof this.sdk.ad.hasAdblock !== 'function') {
-      this.adblock = false;
-      return false;
-    }
-    try {
-      this.adblock = !!(await withTimeout(this.sdk.ad.hasAdblock(), 1500, false));
-    } catch (e) {
-      this.adblock = false;
-    }
-    this._notifyAdState();
-    return this.adblock;
-  },
   canShowAds() {
-    return !!(CRAZY_ADS_ENABLED && this.sdk && this.environment !== 'disabled' && !this.adsDisabled && !this.adblock && this.sdk.ad);
+    return !!(PLAYGAMA_ADS_ENABLED && this.sdk && this.sdk.advertisement && !this.adsDisabled && !this.adblock);
+  },
+  canShowRewarded() {
+    return !!(this.canShowAds() && this.sdk.advertisement.isRewardedSupported === true);
+  },
+  canShowInterstitial() {
+    return !!(this.canShowAds() && this.sdk.advertisement.isInterstitialSupported === true);
   },
   markAdsDisabled() {
     if (this.adsDisabled) return;
@@ -1519,31 +1807,49 @@ const Platform = {
     this._notifyAdState();
   },
   call(fn) { try { if (this.sdk) fn(this.sdk); } catch (e) { /* ignore */ } },
+  sendMessage(msgName, fallback) {
+    this.call((s) => {
+      if (s.platform && typeof s.platform.sendMessage === 'function') {
+        s.platform.sendMessage(this._msg(msgName, fallback));
+      }
+    });
+  },
+  _trySendGameReady() {
+    if (this._gameReadySent || !this._gameReadyEligible || !this.sdk) return false;
+    this._gameReadySent = true;
+    this.sendMessage('GAME_READY', 'game_ready');
+    return true;
+  },
+  markGameReady() {
+    this._gameReadyEligible = true;
+    this.loadingActive = false;
+    return this._trySendGameReady();
+  },
+  gameReady() {
+    return this.markGameReady();
+  },
   loadingStart() {
-    if (this.loadingActive) return;
+    if (this.loadingActive || this._gameReadySent) return;
     this.loadingActive = true;
-    this.call((s) => s.game && s.game.loadingStart && s.game.loadingStart());
   },
   loadingStop() {
-    if (!this.loadingActive) return;
-    this.loadingActive = false;
-    this.call((s) => s.game && s.game.loadingStop && s.game.loadingStop());
+    this.markGameReady();
   },
   gameplayStart() {
     if (this.playing) return;
     this.playing = true;
-    this.call((s) => s.game && s.game.gameplayStart && s.game.gameplayStart());
+    this.sendMessage('GAMEPLAY_STARTED', 'gameplay_started');
   },
   gameplayStop() {
     if (!this.playing) return;
     this.playing = false;
-    this.call((s) => s.game && s.game.gameplayStop && s.game.gameplayStop());
+    this.sendMessage('GAMEPLAY_STOPPED', 'gameplay_stopped');
   },
   syncGameplay() {
     if (typeof UIShell !== 'undefined' && UIShell.syncRightHud) UIShell.syncRightHud();
     const active = typeof Game !== 'undefined' && typeof UI !== 'undefined'
       && (Game.mode === 'build' || Game.mode === 'battle' || Game.mode === 'pvp')
-      && !Game.paused && !this.adBusy && !UI.anyModal();
+      && !Game.paused && !this.adBusy && !this._platformPaused && !UI.anyModal();
     if (active) this.gameplayStart();
     else {
       this.gameplayStop();
@@ -1551,47 +1857,77 @@ const Platform = {
     }
   },
   beginAdPause() {
+    if (this.adBusy) return;
     this._adPrevPaused = !!Game.paused;
     this.adBusy = true;
     Game.paused = true;
     Audio.setAdMuted(true);
+    Audio.suspend();
     this.gameplayStop();
   },
   endAdPause() {
+    if (!this.adBusy) return;
     this.adBusy = false;
     const pauseOpen = $('pause') && !$('pause').classList.contains('hidden');
-    Game.paused = pauseOpen ? true : this._adPrevPaused;
+    const rotatePaused = typeof Game !== 'undefined' && !!Game._rotatePaused;
+    Game.paused = !!(pauseOpen || rotatePaused || this._platformPaused || this._adPrevPaused);
     this._adPrevPaused = false;
     Audio.setAdMuted(false);
+    if (!document.hidden && !this._platformPaused) Audio.resume();
     this.syncGameplay();
   },
-  happytime() { this.call((s) => s.game && s.game.happytime && s.game.happytime()); },
+  happytime() {
+    this.sendMessage('PLAYER_GOT_ACHIEVEMENT', 'player_got_achievement');
+  },
 };
-const IS_CRAZY = document.body.dataset.build === 'crazygames';
-const CRAZY_ADS_ENABLED = document.body.dataset.ads === 'true';
+const IS_PLAYGAMA = document.body.dataset.build === 'playgama';
+const PLAYGAMA_ADS_ENABLED = document.body.dataset.ads === 'true';
 
-const CrazyAds = {
+const PlaygamaAds = {
   MIDGAME_COOLDOWN_MS: 180000,
   REWARDED_COOLDOWN_MS: 60000,
   BOOT_GRACE_MS: 120000,
+  REWARDED_LOAD_TIMEOUT_MS: 15000,
+  REWARDED_OPEN_TIMEOUT_MS: 90000,
+  REWARDED_POST_REWARD_TIMEOUT_MS: 30000,
+  INTERSTITIAL_LOAD_TIMEOUT_MS: 10000,
+  INTERSTITIAL_OPEN_TIMEOUT_MS: 45000,
   _bootAt: Date.now(),
   _pending: false,
+  _activeRewarded: null,
+  _activeInterstitial: null,
   lastMidgameAt: 0,
   lastRewardedAt: 0,
   lastAnyAdAt: 0,
   resRewardClaimed: false,
   lastResult: null,
-  parseError(err, data) {
-    const raw = (data && (data.code || data.reason || data.message))
-      || (err && (err.code || err.reason || err.message))
-      || (typeof err === 'string' ? err : '');
-    const code = String(raw).trim().toLowerCase();
-    if (code === 'adsdisabled' || code.includes('adsdisabled')) Platform.markAdsDisabled();
-    else if (code === 'adblock' || code.includes('adblock')) {
-      Platform.adblock = true;
-      Platform._notifyAdState();
+  _stateName(state) {
+    return String(state || '').trim().toLowerCase();
+  },
+  _resetReqTimer(req, ms, cb) {
+    if (req.timer) { clearTimeout(req.timer); req.timer = 0; }
+    req.timer = setTimeout(cb, ms);
+  },
+  _clearReqTimer(req) {
+    if (req.timer) { clearTimeout(req.timer); req.timer = 0; }
+  },
+  _grantRewardOnce(req) {
+    if (!req || !req.rewarded || req.rewardGranted) return false;
+    req.rewardGranted = true;
+    const now = Date.now();
+    this.lastAnyAdAt = now;
+    this.lastRewardedAt = now;
+    if (typeof req.onReward === 'function') req.onReward();
+    return true;
+  },
+  flushEarnedReward() {
+    const req = this._activeRewarded;
+    if (!req || req.settled || !req.rewarded || req.rewardGranted) return false;
+    try {
+      return this._grantRewardOnce(req);
+    } catch (e) {
+      return false;
     }
-    return code;
   },
   shopAmount() {
     const base = BattleCfg.reward(Game.battle) * lateEcoMul() * 0.85;
@@ -1603,11 +1939,11 @@ const CrazyAds = {
     return d.won ? Math.max(50, base) : Math.max(150, Math.round(base * 1.5));
   },
   canOfferRewarded() {
-    if (!Platform.canShowAds() || this._pending) return false;
+    if (!Platform.canShowRewarded() || this._pending) return false;
     return (Date.now() - this.lastRewardedAt) >= this.REWARDED_COOLDOWN_MS;
   },
-  canShowMidgame() {
-    if (!Platform.canShowAds() || this._pending) return false;
+  canShowInterstitial() {
+    if (!Platform.canShowInterstitial() || this._pending) return false;
     if (Game.mode === 'menu' || Game.mode === 'battle') return false;
     const now = Date.now();
     if ((now - this._bootAt) < this.BOOT_GRACE_MS) return false;
@@ -1615,104 +1951,151 @@ const CrazyAds = {
     const played = (Game.stats && ((Game.stats.wins || 0) + (Game.stats.losses || 0))) || 0;
     return Game.battle >= 2 || played >= 2;
   },
-  requestRewarded(onReward, onDone) {
-    if (!Platform.canShowAds() || this._pending || !(Platform.sdk && Platform.sdk.ad && typeof Platform.sdk.ad.requestAd === 'function')) {
+  _settleRewarded(outcome, reason) {
+    const req = this._activeRewarded;
+    if (!req || req.settled) return;
+    req.settled = true;
+    this._clearReqTimer(req);
+    this._activeRewarded = null;
+    this._pending = false;
+    if (req.started || Platform.adBusy) Platform.endAdPause();
+    // Grant reward whenever Playgama confirmed the reward was earned (even if close callback was lost or failed followed).
+    if (req.rewarded) {
+      try {
+        this._grantRewardOnce(req);
+      } finally {
+        this.refreshAdUI();
+        if (typeof req.onDone === 'function') req.onDone(true, reason || 'rewarded');
+      }
+      return;
+    }
+    if (outcome === 'failed' || outcome === 'timeout') {
+      UI.toast('No ad available right now. Continue without watching.');
+    } else if (outcome === 'closed') {
+      UI.toast('Finish the full video to claim your reward.');
+    }
+    this.refreshAdUI();
+    if (typeof req.onDone === 'function') req.onDone(false, reason || outcome);
+  },
+  _onRewardedState(rawState) {
+    const req = this._activeRewarded;
+    if (!req || req.settled) return;
+    const s = this._stateName(rawState);
+    if (s === 'loading') return;
+    if (s === 'opened') {
+      req.started = true;
+      Platform.beginAdPause();
+      // Keep a post-opened safety timeout so a missing close callback never permanently pauses the game.
+      if (!req.rewarded) {
+        this._resetReqTimer(req, this.REWARDED_OPEN_TIMEOUT_MS, () => this._settleRewarded('timeout', 'open_timeout'));
+      }
+      return;
+    }
+    if (s === 'rewarded') {
+      req.rewarded = true;
+      // Wait briefly for the normal closed event while guaranteeing an earned reward is never lost.
+      this._resetReqTimer(req, this.REWARDED_POST_REWARD_TIMEOUT_MS, () => this._settleRewarded('timeout', 'post_reward_timeout'));
+      return;
+    }
+    if (s === 'closed') {
+      this._settleRewarded('closed', req.rewarded ? 'rewarded' : 'skipped');
+      return;
+    }
+    if (s === 'failed') {
+      this._settleRewarded('failed', req.rewarded ? 'rewarded_then_failed' : 'failed');
+    }
+  },
+  _settleInterstitial(ok) {
+    const req = this._activeInterstitial;
+    if (!req || req.settled) return;
+    req.settled = true;
+    this._clearReqTimer(req);
+    this._activeInterstitial = null;
+    this._pending = false;
+    if (req.started || Platform.adBusy) Platform.endAdPause();
+    if (ok) {
+      const now = Date.now();
+      this.lastAnyAdAt = now;
+      this.lastMidgameAt = now;
+    }
+    this.refreshAdUI();
+    req.done();
+  },
+  _onInterstitialState(rawState) {
+    const req = this._activeInterstitial;
+    if (!req || req.settled) return;
+    const s = this._stateName(rawState);
+    if (s === 'loading') return;
+    if (s === 'opened') {
+      req.started = true;
+      Platform.beginAdPause();
+      // Safety timeout prevents permanent pause if an interstitial fails to report closed.
+      this._resetReqTimer(req, this.INTERSTITIAL_OPEN_TIMEOUT_MS, () => this._settleInterstitial(false));
+      return;
+    }
+    if (s === 'closed') {
+      this._settleInterstitial(true);
+      return;
+    }
+    if (s === 'failed') {
+      this._settleInterstitial(false);
+    }
+  },
+  requestRewarded(placement, onReward, onDone) {
+    if (!Platform.canShowRewarded() || this._pending || !(Platform.sdk && Platform.sdk.advertisement && typeof Platform.sdk.advertisement.showRewarded === 'function')) {
+      UI.toast('Video rewards are unavailable right now.');
       if (typeof onDone === 'function') onDone(false, 'unavailable');
       return;
     }
     this._pending = true;
     this.refreshAdUI();
-    let settled = false;
-    let started = false;
-    const finishError = (err, data) => {
-      if (settled) return;
-      settled = true;
-      this._pending = false;
-      if (started || Platform.adBusy) Platform.endAdPause();
-      const code = this.parseError(err, data);
-      if (code === 'adcooldown') UI.toast('Reward ad is cooling down. Try again soon.');
-      else if (code === 'adsdisabled') UI.toast('Video rewards are unavailable right now.');
-      else if (code === 'adblock') UI.toast('Disable adblock to watch optional reward ads.', true);
-      else UI.toast('No ad available right now. Continue without watching.');
-      this.refreshAdUI();
-      if (typeof onDone === 'function') onDone(false, code);
+    const req = {
+      placement,
+      settled: false,
+      started: false,
+      rewarded: false,
+      rewardGranted: false,
+      onReward,
+      onDone,
+      timer: 0,
     };
+    this._resetReqTimer(req, this.REWARDED_LOAD_TIMEOUT_MS, () => this._settleRewarded('timeout', 'load_timeout'));
+    this._activeRewarded = req;
     try {
-      Platform.sdk.ad.requestAd('rewarded', {
-        adStarted: () => {
-          if (settled) return;
-          started = true;
-          Platform.beginAdPause();
-        },
-        adFinished: () => {
-          if (settled) return;
-          settled = true;
-          this._pending = false;
-          const now = Date.now();
-          this.lastAnyAdAt = now;
-          this.lastRewardedAt = now;
-          if (started || Platform.adBusy) Platform.endAdPause();
-          try {
-            if (typeof onReward === 'function') onReward();
-          } finally {
-            this.refreshAdUI();
-            if (typeof onDone === 'function') onDone(true);
-          }
-        },
-        adError: (err, data) => finishError(err, data),
-      });
+      Platform.sdk.advertisement.showRewarded(placement);
     } catch (err) {
-      finishError(err);
+      this._settleRewarded('failed', 'error');
     }
   },
-  maybeMidgame(onContinue) {
+  maybeInterstitial(onContinue) {
     const done = typeof onContinue === 'function' ? onContinue : () => {};
-    if (!this.canShowMidgame() || !(Platform.sdk && Platform.sdk.ad && typeof Platform.sdk.ad.requestAd === 'function')) {
+    if (!this.canShowInterstitial() || !(Platform.sdk && Platform.sdk.advertisement && typeof Platform.sdk.advertisement.showInterstitial === 'function')) {
       done();
       return;
     }
     this._pending = true;
     this.refreshAdUI();
-    let settled = false;
-    let started = false;
-    const resume = (ok) => {
-      if (settled) return;
-      settled = true;
-      this._pending = false;
-      if (started || Platform.adBusy) Platform.endAdPause();
-      if (ok) {
-        const now = Date.now();
-        this.lastAnyAdAt = now;
-        this.lastMidgameAt = now;
-      }
-      this.refreshAdUI();
-      done();
+    const req = {
+      settled: false,
+      started: false,
+      done,
+      timer: 0,
     };
+    this._resetReqTimer(req, this.INTERSTITIAL_LOAD_TIMEOUT_MS, () => this._settleInterstitial(false));
+    this._activeInterstitial = req;
     try {
-      Platform.sdk.ad.requestAd('midgame', {
-        adStarted: () => {
-          if (settled) return;
-          started = true;
-          Platform.beginAdPause();
-        },
-        adFinished: () => resume(true),
-        adError: (err, data) => {
-          this.parseError(err, data);
-          resume(false);
-        },
-      });
+      Platform.sdk.advertisement.showInterstitial('battle_end');
     } catch (err) {
-      this.parseError(err);
-      resume(false);
+      this._settleInterstitial(false);
     }
   },
   claimShopReward() {
     if (!this.canOfferRewarded()) { this.refreshAdUI(); return; }
-    this.requestRewarded(() => {
+    this.requestRewarded('shop_coins', () => {
       const amt = this.shopAmount();
       gainCoins(amt, NEST.x, NEST.y, 150);
       Audio.sfx('collect');
-      saveGame();
+      saveGame(true);
       afterPowerChange && afterPowerChange();
       UI.refreshCoins(false);
       if ($('shop') && !$('shop').classList.contains('hidden')) {
@@ -1725,7 +2108,7 @@ const CrazyAds = {
   claimDailyDouble() {
     const st = Daily.state();
     if (!st.ready || Daily._claiming || !this.canOfferRewarded()) { this.refreshAdUI(); return; }
-    this.requestRewarded(() => {
+    this.requestRewarded('daily_double', () => {
       const cur = Daily.state();
       if (!cur.ready || Daily._claiming) return;
       Daily.claim(2);
@@ -1736,13 +2119,13 @@ const CrazyAds = {
     const d = this.lastResult;
     const bonus = this.resultBonus(d);
     if (bonus <= 0) return;
-    this.requestRewarded(() => {
+    this.requestRewarded('result_bonus', () => {
       if (this.resRewardClaimed) return;
       this.resRewardClaimed = true;
       gainCoins(bonus, NEST.x, NEST.y, 160);
       Audio.sfx('win');
       Audio.sfx('collect');
-      saveGame();
+      saveGame(true);
       afterPowerChange && afterPowerChange();
       UI.refreshCoins(false);
       const totalCoins = (d.reward || 0) + (d.battleCoins || 0) + bonus;
@@ -1851,7 +2234,7 @@ canvas3d.addEventListener('webglcontextrestored', () => {
   if (typeof render === 'function') render();
 }, false);
 if (renderer) {
-  renderer.shadowMap.enabled = !(IS_MOBILE || isMobile) && !(IS_IOS && IS_CRAZY);
+  renderer.shadowMap.enabled = !(IS_MOBILE || isMobile) && !(IS_IOS && IS_PLAYGAMA);
   renderer.shadowMap.type = IS_MOBILE ? T3.PCFShadowMap : T3.PCFSoftShadowMap;
   renderer.toneMapping = T3.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.2;
@@ -1871,14 +2254,14 @@ const hemiLight = new T3.HemisphereLight(0xfff0d2, 0x3a2814, 1.05);
 scene.add(hemiLight);
 const sun = new T3.DirectionalLight(0xffe0b0, 2.5);
 sun.position.set(-700, 1200, -540);
-sun.castShadow = !(IS_MOBILE || isMobile) && !(IS_IOS && IS_CRAZY);
+sun.castShadow = !(IS_MOBILE || isMobile) && !(IS_IOS && IS_PLAYGAMA);
 sun.shadow.mapSize.set(IS_MOBILE ? 768 : 2048, IS_MOBILE ? 768 : 2048);
 sun.shadow.bias = -0.0006; sun.shadow.normalBias = 1.4;
 scene.add(sun); scene.add(sun.target);
 const fill = new T3.DirectionalLight(0x9fb8ff, 0.35); fill.position.set(700, 500, 900); scene.add(fill);
 const nestGlow = new T3.PointLight(0xffcb66, 0, 840, 1.15); nestGlow.position.set(0, 150, 25); scene.add(nestGlow);
 const arenaNightLight = new T3.PointLight(0x88b4ff, 0, 740, 1.3); arenaNightLight.position.set(0, 280, 20); scene.add(arenaNightLight);
-const nightLightPool = Array.from({ length: (IS_IOS && IS_CRAZY) ? 2 : IS_MOBILE ? 4 : 8 }, () => {
+const nightLightPool = Array.from({ length: (IS_IOS && IS_PLAYGAMA) ? 2 : IS_MOBILE ? 4 : 8 }, () => {
   const l = new T3.PointLight(0xffd26e, 0, 340, 1.15);
   l.position.set(0, 65, 0);
   scene.add(l);
@@ -1931,16 +2314,16 @@ function resize() {
     root.removeAttribute('data-mob-tier');
   }
   const ds = root.style; ds.setProperty('--s', SCALE); ds.setProperty('--lw', VIEW_W); ds.setProperty('--lh', VIEW_H); ds.setProperty('--ms', mobScale);
-  const maxDpr = (IS_IOS && IS_CRAZY) ? 1.0 : mobile ? (Quality.level === 2 ? 1.25 : Quality.level === 1 ? 1.05 : 0.9) : (Quality.level === 2 ? 2 : Quality.level === 1 ? 1.25 : 1);
+  const maxDpr = (IS_IOS && IS_PLAYGAMA) ? 1.0 : mobile ? (Quality.level === 2 ? 1.25 : Quality.level === 1 ? 1.05 : 0.9) : (Quality.level === 2 ? 2 : Quality.level === 1 ? 1.25 : 1);
   const rawDpr = Math.max(0.75, Math.min(maxDpr, (window.devicePixelRatio || 1) * SCALE));
   if (mobile) {
     const px = Math.max(1, VIEW_W * VIEW_H);
-    const mobilePxBudget = (IS_IOS && IS_CRAZY) ? 340000 : IS_CRAZY ? 520000 : 720000;
+    const mobilePxBudget = (IS_IOS && IS_PLAYGAMA) ? 340000 : IS_PLAYGAMA ? 520000 : 720000;
     DPR = Math.max(0.5, Math.min(rawDpr, Math.sqrt(mobilePxBudget / px)));
   } else {
     DPR = rawDpr;
   }
-  OVERLAY_DPR = (IS_IOS && IS_CRAZY) ? Math.min(DPR, 0.85) : mobile ? Math.min(DPR, 1.0) : DPR;
+  OVERLAY_DPR = (IS_IOS && IS_PLAYGAMA) ? Math.min(DPR, 0.85) : mobile ? Math.min(DPR, 1.0) : DPR;
   const idleCanvas = mobile && (!_worldInited || (typeof Game !== 'undefined' && Game.mode === 'menu') || vh > vw * 1.02);
   if (idleCanvas) {
     if (renderer) { renderer.setPixelRatio(1); renderer.setSize(2, 2, false); }
@@ -2060,7 +2443,7 @@ function buildGround(img) {
     if (groundTex) { groundTex.dispose(); groundTex = null; }
     const maxAniso = (renderer && renderer.capabilities) ? renderer.capabilities.getMaxAnisotropy() : 1;
     groundTex = downscaleImageToTexture(img, {
-      maxSize: (IS_IOS && IS_CRAZY) ? 512 : 1024,
+      maxSize: (IS_IOS && IS_PLAYGAMA) ? 512 : 1024,
       srgb: true,
       wrapS: T3.MirroredRepeatWrapping,
       wrapT: T3.MirroredRepeatWrapping,
@@ -2160,14 +2543,14 @@ const Jungle = {
     };
     const newProp = (x, y) => { const pr = { x, y, need: ringOf(x, y), parts: [], state: 0, t0: 0, ax: rand(0, Math.PI * 2) }; this.props.push(pr); return pr; };
     const area = (EXT * 2) ** 2;
-    const jMul = (IS_IOS && IS_CRAZY) ? 0.11 : IS_MOBILE ? 0.25 : 1;
+    const jMul = (IS_IOS && IS_PLAYGAMA) ? 0.11 : IS_MOBILE ? 0.25 : 1;
     const rx = () => rand(C - EXT * CS, C + EXT * CS);
     const outside = (x, y) => ringOf(x, y) > 8;
     // grass clumps
     for (let n = 0; n < area * 1.05 * jMul; n++) {
       const x = rx(), y = rx(); if (!outside(x, y)) continue;
       const pr = newProp(x, y), tall = pr.need > 20 ? 1.25 : 1;
-      const k = (IS_IOS && IS_CRAZY) ? 3 + (n % 2) : (IS_MOBILE ? 4 : 5) + (n % 4);
+      const k = (IS_IOS && IS_PLAYGAMA) ? 3 + (n % 2) : (IS_MOBILE ? 4 : 5) + (n % 4);
       for (let i = 0; i < k; i++) { col.setHSL(rand(0.2, 0.29), rand(0.45, 0.62), rand(0.2, 0.34)); push(pr, 'blade', x + rand(-14, 14), y + rand(-12, 12), 0, rand(-0.35, 0.35), rand(0, 6), rand(-0.35, 0.35), rand(1.6, 2.8), rand(16, 40) * tall, rand(1.6, 2.8), col.getHex()); }
     }
     // big leafy plants and ferns
@@ -2215,7 +2598,7 @@ const Jungle = {
       const im = new T3.InstancedMesh(defs[k].geo, defs[k].mat, list.length);
       list.forEach((it, i) => { im.setMatrixAt(i, it.m); if (it.color !== undefined) im.setColorAt(i, col.setHex(it.color)); });
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.castShadow = IS_MOBILE ? false : defs[k].shadow; im.receiveShadow = !(IS_IOS && IS_CRAZY); im.frustumCulled = false;
+      im.castShadow = IS_MOBILE ? false : defs[k].shadow; im.receiveShadow = !(IS_IOS && IS_PLAYGAMA); im.frustumCulled = false;
       this.group.add(im); this.mesh[k] = im;
     }
     // jungle floor: dark moss everywhere outside the cleared territory
@@ -2336,9 +2719,9 @@ function makeParticles(max, material) {
   scene.add(mesh);
   return { mesh, list: [], max };
 }
-const PART = makeParticles((IS_IOS && IS_CRAZY) ? 200 : IS_MOBILE ? 350 : 1000, new T3.MeshStandardMaterial({ roughness: 0.8 }));
-const GLOW = makeParticles((IS_IOS && IS_CRAZY) ? 140 : IS_MOBILE ? 250 : 600, new T3.MeshBasicMaterial({ transparent: true, blending: T3.AdditiveBlending, depthWrite: false }));
-PART.mesh.castShadow = !(IS_MOBILE || isMobile) && !(IS_IOS && IS_CRAZY);
+const PART = makeParticles((IS_IOS && IS_PLAYGAMA) ? 200 : IS_MOBILE ? 350 : 1000, new T3.MeshStandardMaterial({ roughness: 0.8 }));
+const GLOW = makeParticles((IS_IOS && IS_PLAYGAMA) ? 140 : IS_MOBILE ? 250 : 600, new T3.MeshBasicMaterial({ transparent: true, blending: T3.AdditiveBlending, depthWrite: false }));
+PART.mesh.castShadow = !(IS_MOBILE || isMobile) && !(IS_IOS && IS_PLAYGAMA);
 const _m4 = new T3.Matrix4(), _q = new T3.Quaternion(), _e = new T3.Euler(), _s = new T3.Vector3(), _p = new T3.Vector3();
 const COLOR_CACHE = Object.create(null);
 function cachedColor(c) {
@@ -3257,9 +3640,11 @@ function updateWorkers(dt) {
 /* ------------------------------------------------------------------ */
 let saveTimer = null;
 function queueSave() { if (Game.mode === 'menu') return; clearTimeout(saveTimer); saveTimer = setTimeout(saveGame, 400); }
-function saveGame() {
+function saveGame(immediate = false) {
   if ((Game.mode === 'menu' && !Game.buildings.length) || Game.mode === 'pvp') return;
-  const data = { v: 5, coins: Math.floor(Game.coins), nest: Game.nest.level, royal: Game.royal, battle: Game.battle, retry: Game.retry || 0, stats: Game.stats,
+  const meta = Store.getMeta();
+  const data = { v: 5, savedAt: Math.max(Date.now(), meta.resetAt || 0), saveGen: meta.saveGen || 0,
+    coins: Math.floor(Game.coins), nest: Game.nest.level, royal: Game.royal, battle: Game.battle, retry: Game.retry || 0, stats: Game.stats,
     ants: Game.ants, tips: Advisor.seen, tut: Advisor.tut,
     firstPrep: Game.firstPrep || 'done',
     skins: Game.skins, questsClaimed: Game.questsClaimed, achClaimed: Game.achClaimed,
@@ -3272,7 +3657,7 @@ function saveGame() {
     season: typeof Weather !== 'undefined' ? Weather.cur : 'spring',
     seasonLeft: typeof Weather !== 'undefined' ? Weather.left : 2,
     b: Game.buildings.map((b) => [b.type, b.gx, b.gy, b.level, Math.floor(b.stored || 0)]) };
-  Store.set(SAVE_KEY, JSON.stringify(data));
+  Store.set(SAVE_KEY, JSON.stringify(data), immediate);
 }
 function readSave() {
   try {
@@ -5438,7 +5823,7 @@ const Advisor = {
 };
 
 /* ------------------------------------------------------------------ */
-/* 22. Leaderboard (CrazyGames + Weekly Kingdom Power Ranks)          */
+/* 22. Leaderboard (Weekly Kingdom Power Ranks)                       */
 /* ------------------------------------------------------------------ */
 const Leaderboard = {
   user: null, last: 0, busy: false,
@@ -5473,41 +5858,13 @@ const Leaderboard = {
     for (const lg of this.LEAGUES) if (power >= lg.min) cur = lg;
     return cur;
   },
-  available() { const s = Platform.sdk; return !!(s && s.user && s.user.isUserAccountAvailable); },
-  async refreshUser() {
-    if (!this.available()) { this.user = null; return null; }
-    try { this.user = await Platform.sdk.user.getUser(); } catch (e) { this.user = null; }
-    return this.user;
-  },
-  async signIn() {
-    if (!this.available()) return;
-    try { this.user = await Platform.sdk.user.showAuthPrompt(); } catch (e) { /* closed */ }
-    UI.refreshMenuUser();
-    if (this.user) this.submit(Game.stats.bestPower || 0, true);
-  },
-  async encrypt(score) {
-    const key = Uint8Array.from(atob(LB_KEY), (c) => c.charCodeAt(0));
-    const k = await crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['encrypt']);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(String(score))));
-    const out = new Uint8Array(iv.length + ct.length); out.set(iv); out.set(ct, iv.length);
-    let bin = ''; out.forEach((b) => { bin += String.fromCharCode(b); });
-    return btoa(bin);
-  },
-  async submit(score, force = false) {
+  available() { return false; },
+  async refreshUser() { return null; },
+  async signIn() { return; },
+  async submit(score) {
     score = Math.floor(score);
     this.syncWeekly(score);
-    if (!LB_KEY || !Platform.sdk || !Platform.sdk.user || this.busy) return;
-    if (!force && score <= this.last) return;
-    if (!this.user) await this.refreshUser();
-    if (!this.user) return;
-    this.busy = true;
-    try {
-      const encryptedScore = await this.encrypt(score);
-      await Platform.sdk.user.submitScore({ encryptedScore, score });
-      this.last = score;
-    } catch (e) { /* cooldown or not invited yet */ }
-    this.busy = false;
+    if (score > this.last) this.last = score;
   },
 };
 
@@ -5518,7 +5875,6 @@ const CloudSync = {
   _pubTimer: null,
   _hooked: false,
   _busy: false,
-  _crazyBootTried: false,
   status() {
     if (window.RootholdCloud && typeof window.RootholdCloud.getStatus === 'function') {
       return window.RootholdCloud.getStatus();
@@ -5529,8 +5885,7 @@ const CloudSync = {
       uid: '',
       displayName: (Game.profile && Game.profile.name) || 'Sovereign',
       photoURL: '',
-      platform: IS_CRAZY ? 'crazygames' : 'web',
-      isCrazyGames: !!IS_CRAZY,
+      platform: 'web',
       anonBlocked: false,
     };
   },
@@ -5567,25 +5922,7 @@ const CloudSync = {
     // Firebase is loaded lazily on demand (War Arena / Raid Log / Sign in)
     // to keep mobile startup free of Auth iframe, GAPI, and Firestore streams.
   },
-  async ensureCrazyGamesSession() {
-    if (!IS_CRAZY) return false;
-    const svc = await this.ensureLoaded();
-    if (!svc) return false;
-    try {
-      const name = (Leaderboard.user && Leaderboard.user.username)
-        || (Game.profile && Game.profile.name)
-        || 'Sovereign';
-      const st = await svc.ensureCrazyGamesSession(name);
-      if (st && st.signedIn && Game.mode === 'build') {
-        this.queuePublish(1000);
-      }
-      return !!(st && st.signedIn);
-    } catch (e) {
-      return false;
-    }
-  },
   async signIn() {
-    if (IS_CRAZY) return this.ensureCrazyGamesSession();
     const svc = await this.ensureLoaded();
     if (!svc) { UI.toast('Cloud matchmaking unavailable right now.', true); return false; }
     try {
@@ -5599,7 +5936,7 @@ const CloudSync = {
     }
   },
   async signOut() {
-    if (IS_CRAZY || !window.RootholdCloud) return;
+    if (!window.RootholdCloud) return;
     try { await window.RootholdCloud.signOutUser(); } catch (e) { /* ignore */ }
   },
   buildSnapshot() {
@@ -5633,7 +5970,6 @@ const CloudSync = {
   },
   async publishNow(force = false) {
     if (!window.RootholdCloud || this._busy || Game.mode === 'menu' || Game.mode === 'pvp') return false;
-    if (IS_CRAZY && !this.isSignedIn()) await this.ensureCrazyGamesSession();
     if (!this.isSignedIn()) return false;
     this._busy = true;
     let ok = false;
@@ -5723,7 +6059,6 @@ const PvPArena = {
   async refreshRivalsAsync(force = false) {
     const p = this.ensureState(Game);
     if (this._fetching && !force) return p.rivals;
-    if (IS_CRAZY && !CloudSync.isSignedIn()) await CloudSync.ensureCrazyGamesSession();
     if (!window.RootholdCloud || !CloudSync.isSignedIn()) {
       p.rivals = [];
       return p.rivals;
@@ -5755,7 +6090,6 @@ const PvPArena = {
     this._busy = true;
     try {
       UI.toast('Searching for a matched kingdom...');
-      if (IS_CRAZY && !CloudSync.isSignedIn()) await CloudSync.ensureCrazyGamesSession();
       void CloudSync.publishNow(false);
       const rivals = await this.refreshRivalsAsync(true);
       if (rivals && rivals.length) {
@@ -7294,7 +7628,7 @@ const Home = {
     m.classList.remove('menu-freed');
     this._stageImages(m, mobile);
     const cv = $('home-sparks');
-    if (IS_IOS && IS_CRAZY) {
+    if (IS_IOS && IS_PLAYGAMA) {
       if (cv) { cv.width = 1; cv.height = 1; }
     } else if (cv) {
       const tw = mobile ? 480 : 1280, th = mobile ? 270 : 720;
@@ -7304,7 +7638,7 @@ const Home = {
     m.classList.add('play'); if (this.played) m.classList.add('skip');
     if (!this.played) { const skip = () => { m.classList.add('skip'); m.removeEventListener('pointerdown', skip); }; m.addEventListener('pointerdown', skip); }
     this.played = true;
-    if (!(IS_IOS && IS_CRAZY)) this.startFx();
+    if (!(IS_IOS && IS_PLAYGAMA)) this.startFx();
   },
   hide() {
     this._loadGen++;
@@ -7431,8 +7765,7 @@ const Daily = {
     const candidates = [
       Game.daily && typeof Game.daily.lastClaimAt === 'number' ? Game.daily : null,
       this.parseRaw(Store.get(DAILY_KEY)),
-      (() => { try { return this.parseRaw(window.localStorage.getItem(DAILY_KEY)); } catch (e) { return null; } })(),
-      (() => { try { return this.parseRaw(Store.get(OLD_DAILY_KEY) || window.localStorage.getItem(OLD_DAILY_KEY)); } catch (e) { return null; } })(),
+      this.parseRaw(Store.get(OLD_DAILY_KEY)),
     ].filter(Boolean);
     let best = { lastClaimAt: 0, streak: 0 };
     for (const c of candidates) if ((c.lastClaimAt || 0) >= (best.lastClaimAt || 0)) best = { lastClaimAt: Number(c.lastClaimAt) || 0, streak: Number(c.streak) || 0 };
@@ -7441,9 +7774,7 @@ const Daily = {
   write(d) {
     const clean = { lastClaimAt: Number(d.lastClaimAt) || 0, streak: Number(d.streak) || 0 };
     Game.daily = clean;
-    const raw = JSON.stringify(clean);
-    Store.set(DAILY_KEY, raw);
-    try { window.localStorage.setItem(DAILY_KEY, raw); } catch (e) { /* storage off */ }
+    Store.set(DAILY_KEY, JSON.stringify(clean), true);
   },
   state() {
     const now = Date.now(), d = this.read(), last = d.lastClaimAt || 0;
@@ -7499,16 +7830,16 @@ const Daily = {
     const st = this.state();
     this.renderGrid(st);
     this.updateCountdown();
-    CrazyAds.refreshAdUI();
+    PlaygamaAds.refreshAdUI();
     clearInterval(this._tick);
-    this._tick = setInterval(() => { this.updateCountdown(); CrazyAds.refreshAdUI(); }, 1000);
-    $('daily').classList.remove('hidden'); Platform.syncGameplay(); CrazyAds.refreshAdUI(); Audio.sfx('click');
+    this._tick = setInterval(() => { this.updateCountdown(); PlaygamaAds.refreshAdUI(); }, 1000);
+    $('daily').classList.remove('hidden'); Platform.syncGameplay(); PlaygamaAds.refreshAdUI(); Audio.sfx('click');
   },
   close() {
     clearInterval(this._tick); this._tick = 0;
     this._claiming = false;
     $('daily').classList.add('hidden');
-    CrazyAds.refreshAdUI();
+    PlaygamaAds.refreshAdUI();
     Platform.syncGameplay();
   },
   claim(mult = 1) {
@@ -7521,13 +7852,13 @@ const Daily = {
     const amt = this.amount(st.idx) * scale;
     this.write({ lastClaimAt: Date.now(), streak: st.streak + 1 });
     this.refreshBadge();
-    CrazyAds.refreshAdUI();
+    PlaygamaAds.refreshAdUI();
     gainCoins(amt, NEST.x, NEST.y, 140);
     Audio.sfx('win'); Audio.sfx('collect');
     const tile = $('daily-grid').children[st.idx]; if (tile) tile.classList.add('claim');
     burst(NEST.x, NEST.y, 120, 40, ['#ffd36a', '#fff1b8', '#ffb340'], 260, 1.0, { glow: true, size: [2, 4], grav: 320 });
     this.updateCountdown();
-    saveGame(); afterPowerChange && afterPowerChange();
+    saveGame(true); afterPowerChange && afterPowerChange();
     const tag = scale > 1 ? ` (${scale}×)` : '';
     setTimeout(() => { this.close(); UI.toast(`${this.GIFTS[st.idx].name}${tag}: +${fmt(amt)} coins`); this.refreshBadge(); }, 900);
   },
@@ -7538,7 +7869,7 @@ const Daily = {
 /* ------------------------------------------------------------------ */
 /* 15. UI                                                               */
 /* ------------------------------------------------------------------ */
-const Quality = { level: (IS_IOS && IS_CRAZY) ? 0 : (IS_MOBILE ? 1 : 2), slow: 0 };
+const Quality = { level: (IS_IOS && IS_PLAYGAMA) ? 0 : (IS_MOBILE ? 1 : 2), slow: 0 };
 const coinSpan = '<span class="coin-ico"></span>';
 const UI = {
   shopTab: 'defense', panelFor: null, toastT: null, bannerT: null, confirmCb: null, settingsFrom: 'menu',
@@ -7585,7 +7916,7 @@ const UI = {
     if (typeof UIShell !== 'undefined' && UIShell.closeAllModals) UIShell.closeAllModals(exceptId);
   },
   init() {
-    $('shop-close').onclick = () => { if (!CrazyAds._pending) this.closeShop(); };
+    $('shop-close').onclick = () => { if (!PlaygamaAds._pending) this.closeShop(); };
     const unlock = () => {
       Audio.markActivated(); Audio.init(); Audio.resume();
       if (Audio.ctx && Audio.ctx.state === 'running') {
@@ -7601,7 +7932,7 @@ const UI = {
     document.addEventListener('touchend', unlock, { capture: true, passive: true });
     document.addEventListener('click', unlock, { capture: true, passive: true });
     document.addEventListener('keydown', unlock, { capture: true, passive: true });
-    $('shop').addEventListener('pointerdown', (e) => { if (e.target.id === 'shop' && !CrazyAds._pending) this.closeShop(); });
+    $('shop').addEventListener('pointerdown', (e) => { if (e.target.id === 'shop' && !PlaygamaAds._pending) this.closeShop(); });
     $('btn-speed').onclick = () => toggleSpeed();
     if ($('btn-pause')) $('btn-pause').onclick = () => { Audio.init(); Audio.sfx('click'); this.openPause(); };
     $('btn-settings').onclick = () => { Audio.init(); if (Game.mode !== 'menu') { Game.paused = true; this.openSettings('game'); } else this.openSettings('menu'); };
@@ -7620,13 +7951,13 @@ const UI = {
     $('chip-cancel').onclick = () => cancelPlacing();
     $('p-close').onclick = () => this.closePanel();
     $('btn-daily').onclick = () => { Audio.init(); Daily.open(); };
-    $('daily-claim').onclick = () => { if (!CrazyAds._pending) Daily.claim(1); };
-    $('daily-ad').onclick = () => { Audio.init(); CrazyAds.claimDailyDouble(); };
-    $('daily-close').onclick = () => { if (!CrazyAds._pending) Daily.close(); };
-    $('daily').addEventListener('pointerdown', (e) => { if (e.target.id === 'daily' && !CrazyAds._pending) Daily.close(); });
-    $('btn-shop-ad').onclick = () => { Audio.init(); CrazyAds.claimShopReward(); };
-    $('btn-result-ad').onclick = () => { Audio.init(); CrazyAds.claimResultReward(); };
-    Platform.onAdStateChange(() => CrazyAds.refreshAdUI());
+    $('daily-claim').onclick = () => { if (!PlaygamaAds._pending) Daily.claim(1); };
+    $('daily-ad').onclick = () => { Audio.init(); PlaygamaAds.claimDailyDouble(); };
+    $('daily-close').onclick = () => { if (!PlaygamaAds._pending) Daily.close(); };
+    $('daily').addEventListener('pointerdown', (e) => { if (e.target.id === 'daily' && !PlaygamaAds._pending) Daily.close(); });
+    $('btn-shop-ad').onclick = () => { Audio.init(); PlaygamaAds.claimShopReward(); };
+    $('btn-result-ad').onclick = () => { Audio.init(); PlaygamaAds.claimResultReward(); };
+    Platform.onAdStateChange(() => PlaygamaAds.refreshAdUI());
     $('colony-close').onclick = () => { $('colony').classList.add('hidden'); if (typeof UIShell !== 'undefined') UIShell.syncRightHud(); Platform.syncGameplay(); };
     $('colony').addEventListener('pointerdown', (e) => { if (e.target.id === 'colony') { $('colony').classList.add('hidden'); if (typeof UIShell !== 'undefined') UIShell.syncRightHud(); Platform.syncGameplay(); } });
     $('advisor').onclick = () => { if (!Advisor.isTouring()) Advisor.hide(); };
@@ -7679,7 +8010,7 @@ const UI = {
     $('btn-menu-controls').onclick = () => this.openControls('menu');
     $('btn-quit').onclick = () => quitGame();
     $('btn-back-menu').onclick = () => { $('goodbye').classList.add('hidden'); showMenu(); };
-    if (IS_CRAZY) $('btn-quit').classList.add('hidden');
+    if (IS_PLAYGAMA) $('btn-quit').classList.add('hidden');
     // settings
     const mus = $('set-music'), sfx = $('set-sfx'), num = $('set-numbers');
     mus.oninput = () => { Settings.music = mus.value / 100; Audio.applyMute(); saveSettings(); };
@@ -7710,10 +8041,10 @@ const UI = {
     $('btn-pause-menu').onclick = () => { $('pause').classList.add('hidden'); toMainMenu(); };
     // result + confirm
     $('btn-continue-build').onclick = () => {
-      if (CrazyAds._pending) return;
+      if (PlaygamaAds._pending) return;
       if (typeof LeafTransitionController !== 'undefined' && LeafTransitionController.isBusy()) return;
       Audio.sfx('click');
-      CrazyAds.maybeMidgame(() => {
+      PlaygamaAds.maybeInterstitial(() => {
         if (typeof LeafTransitionController !== 'undefined') {
           Audio.sfx('leaf');
           LeafTransitionController.play({
@@ -7722,8 +8053,8 @@ const UI = {
             subtitle: 'Peace Returns to the Burrow',
             onCovered: () => {
               $('result').classList.add('hidden');
-              CrazyAds.lastResult = null;
-              CrazyAds.refreshAdUI();
+              PlaygamaAds.lastResult = null;
+              PlaygamaAds.refreshAdUI();
               restoreBase();
               syncVisuals();
               renderer.render(scene, camera);
@@ -7731,8 +8062,8 @@ const UI = {
           });
         } else {
           $('result').classList.add('hidden');
-          CrazyAds.lastResult = null;
-          CrazyAds.refreshAdUI();
+          PlaygamaAds.lastResult = null;
+          PlaygamaAds.refreshAdUI();
           restoreBase();
         }
       });
@@ -7753,7 +8084,7 @@ const UI = {
   openSettings(from) { this.settingsFrom = from; this.syncSettings(); $('set-mainmenu').classList.toggle('hidden', from === 'menu'); $('settings').classList.remove('hidden'); Platform.syncGameplay(); Audio.sfx('click'); Tutorial.reposition(); },
   openControls(from) { this.settingsFrom = from; $('controls').classList.remove('hidden'); Platform.syncGameplay(); Audio.sfx('click'); Tutorial.reposition(); },
   openPause() {
-    if (Game.mode === 'menu' || Platform.adBusy || CrazyAds._pending) return;
+    if (Game.mode === 'menu' || Platform.adBusy || PlaygamaAds._pending) return;
     Game.paused = true;
     this.closeShop(); $('pause').classList.remove('hidden');
     Tutorial.reposition();
@@ -7846,8 +8177,8 @@ const UI = {
     const u = Leaderboard.user, el = $('menu-user'), btn = $('btn-signin');
     const best = Game.stats.bestPower || (readSave() && readSave().stats && readSave().stats.bestPower) || 0;
     $('menu-power').textContent = best ? `Best Kingdom Power: ${fmt(best)}` : '';
-    if (!IS_CRAZY || !Leaderboard.available()) { el.textContent = ''; btn.classList.add('hidden'); return; }
-    el.textContent = u ? `Playing as ${u.username}` : 'Sign in to CrazyGames to sync your account';
+    if (!Leaderboard.available()) { el.textContent = ''; btn.classList.add('hidden'); return; }
+    el.textContent = u ? `Playing as ${u.username}` : '';
     btn.classList.toggle('hidden', !!u);
   },
   /* ---------- colony ---------- */
@@ -8118,10 +8449,10 @@ const UI = {
     this.refreshPrepBar();
     Advisor.syncTutHighlight();
     setTimeout(() => Tutorial.reposition(), 240);
-    CrazyAds.refreshAdUI();
+    PlaygamaAds.refreshAdUI();
     Platform.syncGameplay();
   },
-  closeShop() { $('shop').classList.add('hidden'); this.refreshPrepBar(); Advisor.syncTutHighlight(); CrazyAds.refreshAdUI(); Platform.syncGameplay(); },
+  closeShop() { $('shop').classList.add('hidden'); this.refreshPrepBar(); Advisor.syncTutHighlight(); PlaygamaAds.refreshAdUI(); Platform.syncGameplay(); },
   renderShop() {
     const L = Game.nest.level;
     $('shop-tabs').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === this.shopTab));
@@ -8163,15 +8494,15 @@ const UI = {
     Tutorial.reposition();
   },
   showResult(won, d) {
-    CrazyAds.resRewardClaimed = false;
-    CrazyAds.lastResult = { won: !!won, ...d };
+    PlaygamaAds.resRewardClaimed = false;
+    PlaygamaAds.lastResult = { won: !!won, ...d };
     $('res-kicker').textContent = won ? `Battle ${d.w} won` : `Battle ${d.w} lost`;
     $('res-title').textContent = won ? (d.intact > 0.95 ? 'Flawless Defense' : 'Victory') : 'The Nest Fell';
     $('res-text').textContent = won ? `Your kingdom held. Spend your coins in the shop or grow the nest, then start Battle ${Game.battle}.` : `Raiders broke the nest. Your base is rebuilt for free. Strengthen it and try again. The raiders will be ${Math.round(Math.min(0.5, 0.08 * (Game.retry || 0)) * 100)}% weaker next time.`;
     $('res-stats').innerHTML = `<div><b>+${fmt(d.reward + d.battleCoins)}</b><span>Coins</span></div><div><b>${d.kills}</b><span>Raiders beaten</span></div><div><b>${Math.round(d.intact * 100)}%</b><span>Base intact</span></div>`;
     $('btn-continue-build').textContent = won ? 'Back to Base' : 'Rebuild and Retry';
     $('result').classList.remove('hidden');
-    CrazyAds.refreshAdUI();
+    PlaygamaAds.refreshAdUI();
     Platform.syncGameplay();
   },
 };
@@ -8208,7 +8539,7 @@ function cancelPlacing() { if (!Game.placing) return; Game.placing = null; clear
 function toggleSpeed() { Game.speed = Game.speed === 1 ? 2 : Game.speed === 2 ? 3 : 1; $('btn-speed').textContent = `${Game.speed}×`; Audio.sfx('click'); }
 function applyQualitySetting() {
   const q = Settings.quality;
-  Quality.level = q === 'low' ? 0 : (q === 'high' ? 2 : ((IS_IOS && IS_CRAZY) ? 0 : (IS_MOBILE ? 1 : 2))); Quality.slow = 0;
+  Quality.level = q === 'low' ? 0 : (q === 'high' ? 2 : ((IS_IOS && IS_PLAYGAMA) ? 0 : (IS_MOBILE ? 1 : 2))); Quality.slow = 0;
   sun.castShadow = !isMobile && Quality.level > 0;
   if (renderer) renderer.shadowMap.enabled = !isMobile && Quality.level > 0;
   PART.mesh.castShadow = !isMobile && Quality.level === 2;
@@ -8400,7 +8731,7 @@ canvas3d.addEventListener('wheel', (ev) => { ev.preventDefault(); if (Game.mode 
 document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
 document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
 window.addEventListener('keydown', (ev) => {
-  if (ev.repeat || Platform.adBusy || CrazyAds._pending || (typeof LeafTransitionController !== 'undefined' && LeafTransitionController.isBusy())) return;
+  if (ev.repeat || Platform.adBusy || PlaygamaAds._pending || (typeof LeafTransitionController !== 'undefined' && LeafTransitionController.isBusy())) return;
   if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
   const code = ev.code || '';
   const k = (ev.key || '').toLowerCase();
@@ -8575,9 +8906,13 @@ async function loadWorld(d) {
   Daily.maybeAuto();
 }
 async function newGame() {
+  // Record reset tombstone before replacing SAVE_KEY so older cloud saves cannot undo it.
+  // DAILY_KEY is intentionally preserved to prevent reset-based daily claim exploits.
+  Store.markReset();
   Store.del(SAVE_KEY);
   await loadWorld(null);
-  saveGame();
+  saveGame(true);
+  Store.flushCloud();
   setTimeout(() => UI.banner('Build Mode', 'Open the Shop, place defenses, then press Start Battle'), 1050);
   Advisor.tut = -1;
 }
@@ -8604,9 +8939,9 @@ function showMenu() {
   Platform.gameplayStop();
 }
 function toMainMenu() {
-  CrazyAds.lastResult = null;
-  CrazyAds.resRewardClaimed = false;
-  CrazyAds.refreshAdUI();
+  PlaygamaAds.lastResult = null;
+  PlaygamaAds.resRewardClaimed = false;
+  PlaygamaAds.refreshAdUI();
   Advisor.syncTutHighlight();
   if (Game.mode === 'pvp') {
     PvPArena._cleanupMatchMeshes();
@@ -8729,7 +9064,7 @@ window.render_game_to_text = () => JSON.stringify({
   toSpawn: Game.spawnQueue.length, pulseCd: +Game.pulseCd.toFixed(1), stats: Game.stats,
 });
 window.advanceTime = (ms, skipRender) => { const steps = Math.max(1, Math.round(ms / (1000 / 60))); for (let i = 0; i < steps; i++) update(STEP); if (!skipRender) render(); };
-window.__roothold = { Game, BUILD, NestCfg, BattleCfg, ENEMY, WALL_TIERS, WallCfg, placeBuilding, startBattle, upgradeNest, upgradeBuilding, upgradeAllWalls, collectFarm, triggerPulse, triggerHeroSkill, restoreBase, endBattle, validatePlacement, canBuildType, limitOf, toScreen, newGame, continueGame, finishAllJobs, selectBuildType, UI, Cam, countOf, upgradeCost, maxLevelOf, upgradeAnt, kingdomPower, Advisor, Jungle, ANTS, DualArmy, DualArmyCfg, TroopCapCfg, CreatureUnlockCfg, PvPArena, CloudSync, makeBattle, Weather, SkinsUI, SkinPreview, Quests, Story, Leaderboard, Platform, CrazyAds, LeafTransitionController: typeof LeafTransitionController !== 'undefined' ? LeafTransitionController : null };
+window.__roothold = { Game, BUILD, NestCfg, BattleCfg, ENEMY, WALL_TIERS, WallCfg, placeBuilding, startBattle, upgradeNest, upgradeBuilding, upgradeAllWalls, collectFarm, triggerPulse, triggerHeroSkill, restoreBase, endBattle, validatePlacement, canBuildType, limitOf, toScreen, newGame, continueGame, finishAllJobs, selectBuildType, UI, Cam, countOf, upgradeCost, maxLevelOf, upgradeAnt, kingdomPower, Advisor, Jungle, ANTS, DualArmy, DualArmyCfg, TroopCapCfg, CreatureUnlockCfg, PvPArena, CloudSync, makeBattle, Weather, SkinsUI, SkinPreview, Quests, Story, Leaderboard, Platform, PlaygamaAds, LeafTransitionController: typeof LeafTransitionController !== 'undefined' ? LeafTransitionController : null };
 
 /* ------------------------------------------------------------------ */
 /* 20. Boot                                                             */
@@ -8746,7 +9081,7 @@ function loadImage(src, timeoutMs = 6000) {
   });
 }
 function tryLockLandscape() {
-  if (!IS_MOBILE || Platform.environment === 'crazygames') return;
+  if (!IS_MOBILE || IS_PLAYGAMA) return;
   try {
     const docEl = document.documentElement;
     const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
@@ -8862,9 +9197,8 @@ async function ensureWorldInit() {
     requestAnimationFrame(frame);
 
     const sdkReady = Platform.init().then(() => {
-      Platform.loadingStart();
       checkRotate();
-      BootDiag.mark('platform_ready', `env=${Platform.environment}`);
+      BootDiag.mark('platform_ready', `bridge=${Platform.bridgePlatformId}`);
       if (Platform.sdk) {
         loadSettings();
         Audio.applyMute();
@@ -8874,7 +9208,6 @@ async function ensureWorldInit() {
           $('btn-new').textContent = d ? 'New Game' : 'Start';
           $('menu-save').textContent = d ? `Saved kingdom: Nest Lv ${d.nest || 1}${d.royal ? ` · Royal Rank ${d.royal}` : ''} · Battle ${d.battle || 1}` : '';
           UI.refreshMenuUser();
-          Leaderboard.refreshUser().then(() => UI.refreshMenuUser());
         }
       }
     }).catch((e) => { BootDiag.mark('platform_error', (e && e.message) || e, 'warn'); console.warn('platform', e); });
@@ -8891,25 +9224,36 @@ async function ensureWorldInit() {
       try { await renderThumbnails(); BootDiag.mark('thumbs_done'); } catch (e) { console.warn('thumbs', e); }
       try { Audio.init(); BootDiag.mark('audio_init_done'); } catch (e) { console.warn('audio', e); }
     }
-    await withTimeout(sdkReady, mobile ? 2000 : 3000);
-    Platform.loadingStop();
+    await withTimeout(sdkReady, mobile ? 3000 : 4500);
+    // Mark boot ready even if Bridge is still initializing; Platform.init() will flush GAME_READY once ready.
+    Platform.markGameReady();
     BootDiag.mark('boot_complete', `webglLost=${webglLost} cloudLoaded=${!!window.RootholdCloud}`);
   } catch (e) {
     _booting = false;
     BootDiag.mark('boot_failure', (e && e.message) || e, 'error');
     console.error('Boot failure:', e);
     if ($('menu') && $('menu').classList.contains('hidden')) showMenu();
-    Platform.loadingStop();
+    Platform.markGameReady();
   }
 })();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     resetPointerState();
     Audio.suspend();
-    if (Game.mode !== 'menu') { saveGame(); if ((Game.mode === 'battle' || Game.mode === 'pvp') && !Game.paused) UI.openPause(); }
-  } else if (!Platform.adBusy) {
+    Store.flushCloud();
+    if (Game.mode !== 'menu') { saveGame(); if ((Game.mode === 'battle' || Game.mode === 'pvp') && !Game.paused && !Platform.adBusy) UI.openPause(); }
+  } else if (!Platform.adBusy && !Platform._platformPaused) {
     Audio.resume();
   }
 });
-window.addEventListener('beforeunload', () => { if (Game.mode !== 'menu') saveGame(); });
+window.addEventListener('pagehide', () => {
+  PlaygamaAds.flushEarnedReward();
+  if (Game.mode !== 'menu') saveGame(true);
+  Store.flushCloud();
+});
+window.addEventListener('beforeunload', () => {
+  PlaygamaAds.flushEarnedReward();
+  if (Game.mode !== 'menu') saveGame(true);
+  Store.flushCloud();
+});
 setInterval(() => { if (Game.mode === 'build') saveGame(); }, 15000);

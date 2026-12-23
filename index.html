@@ -16,9 +16,6 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2213%22 fill=%22%23f4b43e%22/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Alegreya+Sans:wght@400;500;700;800&display=swap" rel="stylesheet">
 <script>(function(){
   try{
     var coarse=window.matchMedia&&window.matchMedia('(pointer: coarse)').matches;
@@ -26,9 +23,6 @@
     var ua=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'');
     if(ua||(coarse&&touch)){
       document.documentElement.setAttribute('data-mobile','1');
-      if(/crazygames/i.test(document.referrer||'')||window.parent!==window){
-        document.documentElement.setAttribute('data-cg-mobile','1');
-      }
     }
   }catch(e){}
   function f(){
@@ -57,9 +51,9 @@
   if(window.visualViewport)window.visualViewport.addEventListener('resize',f);
 })();</script>
 <link rel="stylesheet" href="style.css">
-<script async src="https://sdk.crazygames.com/crazygames-sdk-v3.js" onload="this.dataset.cgDone='1'" onerror="this.dataset.cgDone='1'"></script>
+<script src="https://bridge.playgama.com/v2/stable/playgama-bridge.js" onload="this.dataset.pgDone='1'" onerror="this.dataset.pgDone='1'"></script>
 </head>
-<body data-build="crazygames" data-ads="false">
+<body data-build="playgama" data-ads="true">
 <div id="viewport">
   <div id="stage">
     <canvas id="game3d" aria-label="Roothold 3D game field"></canvas>

@@ -28,7 +28,7 @@ window.UIShell = (() => {
   }
 
   function platformLabel(p) {
-    if (p === 'crazygames') return 'CrazyGames';
+    if (p === 'playgama') return 'Playgama';
     if (p === 'android') return 'Android';
     if (p === 'steam') return 'Steam';
     return 'Web';
@@ -618,11 +618,6 @@ window.UIShell = (() => {
     }
   }
 
-  function isCrazyMode(cs) {
-    if (typeof IS_CRAZY !== 'undefined') return !!IS_CRAZY;
-    return !!(cs && cs.isCrazyGames);
-  }
-
   function effectiveCommanderName(cs) {
     if (typeof Leaderboard !== 'undefined' && Leaderboard.user && Leaderboard.user.username) {
       return Leaderboard.user.username;
@@ -636,22 +631,21 @@ window.UIShell = (() => {
   function renderCloudBar() {
     const bar = byId('pvp-cloud-bar');
     if (!bar) return;
-    const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : { signedIn: false, displayName: 'Guest', platform: 'web', isCrazyGames: false, anonBlocked: false };
-    const crazy = isCrazyMode(cs);
-    const pBadge = `<span class="pvp-plat-badge">${esc(platformLabel(crazy ? 'crazygames' : cs.platform))}</span>`;
+    const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : { signedIn: false, displayName: 'Guest', platform: 'web' };
+    const pBadge = `<span class="pvp-plat-badge">${esc(platformLabel(cs.platform || 'web'))}</span>`;
     const dispName = effectiveCommanderName(cs);
 
     if (cs.signedIn) {
       bar.innerHTML = `
         <div class="pvp-cloud-info">
-          <span class="pvp-live-badge">${crazy ? 'War Arena Ready' : 'Cloud Synced'}</span>
+          <span class="pvp-live-badge">Cloud Synced</span>
           ${pBadge}
           <b>${esc(dispName)}</b>
           <span>Kingdom synced for matched War battles &amp; Raid Log</span>
         </div>
         <div class="pvp-cloud-actions">
           <button type="button" class="btn-ghost small" id="pvp-cloud-sync">Sync Kingdom</button>
-          ${crazy ? '' : '<button type="button" class="btn-ghost small" id="pvp-cloud-signout">Sign Out</button>'}
+          <button type="button" class="btn-ghost small" id="pvp-cloud-signout">Sign Out</button>
         </div>
       `;
       const syncBtn = byId('pvp-cloud-sync');
@@ -670,28 +664,6 @@ window.UIShell = (() => {
           if (typeof CloudSync !== 'undefined') await CloudSync.signOut();
           state.cloudRaids = null;
           renderPvPArena(true);
-        };
-      }
-    } else if (crazy) {
-      bar.innerHTML = `
-        <div class="pvp-cloud-info">
-          <span class="pvp-live-badge sim">Connecting</span>
-          ${pBadge}
-          <span>Connecting to War Arena matchmaking...</span>
-        </div>
-        <div class="pvp-cloud-actions">
-          <button type="button" class="btn-ghost small" id="pvp-crazy-retry">Connect Arena</button>
-        </div>
-      `;
-      const retryBtn = byId('pvp-crazy-retry');
-      if (retryBtn) {
-        retryBtn.onclick = async () => {
-          retryBtn.disabled = true;
-          retryBtn.textContent = 'Connecting...';
-          if (typeof CloudSync !== 'undefined' && CloudSync.ensureCrazyGamesSession) {
-            await CloudSync.ensureCrazyGamesSession();
-          }
-          renderPvPArena(false);
         };
       }
     } else {
@@ -726,26 +698,8 @@ window.UIShell = (() => {
   function renderRaidLogTab(skipFetch = false) {
     const listEl = byId('pvp-raids-list');
     if (!listEl) return;
-    const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : { signedIn: false, isCrazyGames: false, anonBlocked: false };
-    const crazy = isCrazyMode(cs);
+    const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : { signedIn: false };
     if (!cs.signedIn || !window.RootholdCloud) {
-      if (crazy) {
-        if (!cs.anonBlocked && typeof CloudSync !== 'undefined' && CloudSync.ensureCrazyGamesSession) {
-          void CloudSync.ensureCrazyGamesSession();
-        }
-        listEl.innerHTML = `
-          <div class="pvp-raid-row">
-            <div class="pvp-raid-meta">
-              <b>${cs.anonBlocked ? 'Raid Log Unavailable Right Now' : 'Connecting to Raid Log...'}</b>
-              <small>${cs.anonBlocked ? 'Online Raid Log requires an active matchmaking session. Please try again shortly.' : 'Syncing your CrazyGames session to load incoming & outgoing base raids.'}</small>
-            </div>
-            <button type="button" class="btn-ghost small" id="raids-retry-cta">Retry</button>
-          </div>
-        `;
-        const rBtn = byId('raids-retry-cta');
-        if (rBtn) rBtn.onclick = () => { if (typeof CloudSync !== 'undefined' && CloudSync.ensureCrazyGamesSession) void CloudSync.ensureCrazyGamesSession().then(() => renderPvPArena(false)); };
-        return;
-      }
       listEl.innerHTML = `
         <div class="pvp-raid-row">
           <div class="pvp-raid-meta">
@@ -904,9 +858,6 @@ window.UIShell = (() => {
           retryBtn.onclick = async () => {
             retryBtn.disabled = true;
             retryBtn.textContent = 'Searching...';
-            if (!CloudSync.isSignedIn() && isCrazyMode() && CloudSync.ensureCrazyGamesSession) {
-              await CloudSync.ensureCrazyGamesSession();
-            }
             if (PvPArena.refreshRivalsAsync) await PvPArena.refreshRivalsAsync(true);
             renderPvPArena(true);
           };
@@ -975,12 +926,6 @@ window.UIShell = (() => {
     if (!modal) return;
     if (tab === 'raids' || tab === 'match') state.pvpTab = tab;
     prepareModalOpen('pvp-arena');
-    const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : { signedIn: false, anonBlocked: false };
-    if (isCrazyMode(cs) && !cs.signedIn && !cs.anonBlocked && typeof CloudSync !== 'undefined' && CloudSync.ensureCrazyGamesSession) {
-      void CloudSync.ensureCrazyGamesSession().then(() => {
-        if (!modal.classList.contains('hidden')) renderPvPArena(false);
-      });
-    }
     renderPvPArena(false);
     modal.classList.remove('hidden');
     if (typeof UI !== 'undefined') {

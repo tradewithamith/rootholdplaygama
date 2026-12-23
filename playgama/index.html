@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0e0a06">
+<meta name="screen-orientation" content="landscape">
+<title>ROOTHOLD — The Burrow Empire</title>
+<meta name="description" content="Build your ant kingdom. Buy defenses, walls and traps from the shop, train Colony Ants and War Army creatures, grow the nest to Level 100 and challenge rival kingdoms.">
+<meta property="og:title" content="ROOTHOLD — The Burrow Empire">
+<meta property="og:description" content="Build your ant kingdom. Buy defenses, walls and traps from the shop, train Colony Ants and War Army creatures, grow the nest to Level 100 and challenge rival kingdoms.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2213%22 fill=%22%23f4b43e%22/%3E%3C/svg%3E">
+<script>(function(){
+  try{
+    var coarse=window.matchMedia&&window.matchMedia('(pointer: coarse)').matches;
+    var touch=(navigator.maxTouchPoints||0)>0;
+    var ua=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'');
+    if(ua||(coarse&&touch)){
+      document.documentElement.setAttribute('data-mobile','1');
+    }
+  }catch(e){}
+  function f(){
+    var vp=document.getElementById('viewport');
+    var vw=(vp&&vp.clientWidth)||window.innerWidth||1280;
+    var vh=(vp&&vp.clientHeight)||window.innerHeight||720;
+    var s=Math.min(vw/1280,vh/720)||1;
+    var root=document.documentElement;
+    var isMob=root.getAttribute('data-mobile')==='1';
+    var tier='';
+    var ms=1;
+    if(isMob){
+      if(vh>vw*1.02){tier='portrait';ms=Math.min(1.32,Math.max(1.08,0.48/s));}
+      else if(vw>=900&&vh>=520){tier='tablet';ms=Math.min(1.14,Math.max(1.0,0.88/s));}
+      else if(vw<=720){tier='narrow';ms=Math.min(1.22,Math.max(1.06,0.58/s));}
+      else if(vw<=860){tier='standard';ms=Math.min(1.18,Math.max(1.04,0.60/s));}
+      else{tier='wide';ms=Math.min(1.14,Math.max(1.0,0.62/s));}
+      root.setAttribute('data-mob-tier',tier);
+    }else{
+      root.removeAttribute('data-mob-tier');
+    }
+    var d=root.style;
+    d.setProperty('--s',s);d.setProperty('--lw',vw/s);d.setProperty('--lh',vh/s);d.setProperty('--ms',ms);
+  }
+  f();addEventListener('resize',f);addEventListener('orientationchange',function(){f();setTimeout(f,150);});
+  if(window.visualViewport)window.visualViewport.addEventListener('resize',f);
+})();</script>
+<link rel="stylesheet" href="style.css">
+<script src="https://bridge.playgama.com/v2/stable/playgama-bridge.js" onload="this.dataset.pgDone='1'" onerror="this.dataset.pgDone='1'"></script>
+  <script type="module" crossorigin src="./assets/index-JNmumrr3.js"></script>
+</head>
+<body data-build="playgama" data-ads="true">
+<div id="viewport">
+  <div id="stage">
+    <canvas id="game3d" aria-label="Roothold 3D game field"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="fx-hurt" class="ui"></div>
+    <div id="fx-flash" class="ui"></div>
+    <div id="fx-bars" class="ui"><i></i><i></i></div>
+    <div id="combo" class="ui hidden"><b id="combo-n">x3</b><span>Chain</span></div>
+
+    <!-- HUD -->
+    <div id="hud" class="ui hidden">
+      <div class="hud-left">
+        <div class="res coins-box" id="coins-box" title="Coins">
+          <span class="coin-ico"></span>
+          <div><span class="res-label">Coins</span><span id="r-coins" class="num">0</span></div>
+        </div>
+        <button id="nest-box" class="heart-box" title="Nest (N)">
+          <div class="heart-top"><span id="nest-lvl" class="res-label">Nest · Lv 1</span><span id="heart-num" class="num">1200</span></div>
+          <div class="heart-bar"><div id="heart-fill"></div></div>
+        </button>
+        <div class="wave-box"><span class="res-label">Battle</span><span id="wave-num" class="num">1</span></div>
+        <div class="power-box" title="Kingdom Power"><span class="res-label">Power</span><span id="power-num" class="num">0</span></div>
+        <button id="btn-weather" class="weather-pill" title="Current Season &amp; Weather">
+          <span id="weather-ico" class="weather-ico">☀</span>
+          <div class="weather-txt"><span id="weather-season" class="res-label">Enchanted Day</span><span id="weather-name" class="weather-name">Sunlit</span></div>
+        </button>
+      </div>
+      <div class="hud-spacer"></div>
+      <div class="hud-right">
+        <button id="btn-quests" class="icon-btn hud-mini daily-btn" title="Quests &amp; Achievements (J)">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 4h12v5a6 6 0 0 1-12 0V4zM6 6H3v2a3 3 0 0 0 3 3M18 6h3v2a3 3 0 0 1-3 3M12 15v4M8 20h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <small>Quests</small>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-story" class="icon-btn hud-mini" title="Queen Myrra's Story Chronicle (L)">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5V5.5zM4 18.5A2.5 2.5 0 0 1 6.5 16H20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          <small>Story</small>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-daily" class="icon-btn daily-btn hidden" title="Daily gifts">
+          <svg viewBox="0 0 24 24" width="20" height="20"><rect x="3.5" y="9" width="17" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 9h19M12 9v11M12 9c-2-4.5-6.5-4-6-1.5C6.4 9 12 9 12 9zm0 0c2-4.5 6.5-4 6-1.5C17.6 9 12 9 12 9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-notif" class="icon-btn hud-mini daily-btn" title="Kingdom Alerts">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <small>Alerts</small>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-speed" class="icon-btn" title="Game speed (T)">1×</button>
+        <button id="btn-pause" class="icon-btn" title="Pause (P / Esc)" aria-label="Pause">
+          <svg viewBox="0 0 24 24" width="20" height="20"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>
+        </button>
+        <button id="btn-settings" class="icon-btn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7.6 7.6 0 0 1-2 1.2L14.8 21h-4l-.3-2.4a7.6 7.6 0 0 1-2-1.2l-1.9.7-2-3.4 1.6-1.2a7.5 7.5 0 0 1 0-2.4L4.6 9.9l2-3.4 1.9.7a7.6 7.6 0 0 1 2-1.2L10.8 3h4l.3 2.4a7.6 7.6 0 0 1 2 1.2l1.9-.7 2 3.4-1.6 1.2a7.5 7.5 0 0 1 0 2.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Upper-Right Vertical Kingdom Menu -->
+    <div id="hub-wrap" class="ui hidden" role="navigation" aria-label="Kingdom Menu">
+      <button type="button" class="hub-card" data-hub="shop" title="Build Defenses, Walls, Traps &amp; Farms (B)">
+        <span class="hub-ico">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9l1.5-5h13L20 9M4 9h16v2a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0V9zM5.5 13v7h13v-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="hub-copy"><b>Shop</b><small>Defenses &amp; Farms</small></span>
+        <span class="hub-dot"></span>
+      </button>
+      <button type="button" class="hub-card" data-hub="colony" title="Train Workers, Guards &amp; Heroes (C)">
+        <span class="hub-ico">
+          <svg viewBox="0 0 24 24" width="18" height="18"><ellipse cx="12" cy="6.5" rx="2.6" ry="2.3" fill="none" stroke="currentColor" stroke-width="1.7"/><ellipse cx="12" cy="11.5" rx="2" ry="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><ellipse cx="12" cy="17.5" rx="3.2" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.8 10.5L5 8M14.2 10.5L19 8M10 12.5l-5 2.5M14 12.5l5 2.5M10.2 14.5L6 19M13.8 14.5L18 19M11 4.5L9 2M13 4.5L15 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </span>
+        <span class="hub-copy"><b>Colony Ants</b><small id="hub-sub-colony">2/2 Guards</small></span>
+        <span class="hub-dot"></span>
+      </button>
+      <button type="button" class="hub-card" data-hub="army" title="Buy &amp; Upgrade Wild War Army Creatures">
+        <span class="hub-ico">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M14.5 3.5l6 6-2 2-1.5-1.5-7.5 7.5 1.5 1.5-2 2-4.5-4.5 2-2 1.5 1.5 7.5-7.5-1.5-1.5 2-2zM4.5 19.5l3-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="hub-copy"><b>War Army</b><small id="hub-sub-army">0/6 Slots · 0 Units</small></span>
+        <span class="hub-dot"></span>
+      </button>
+      <button type="button" class="hub-card" data-hub="skins" title="Royal Armory: Nest &amp; Hero Skins (K)">
+        <span class="hub-ico">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 17l2-9 6 4 6-4 2 9H4zM6 20h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="hub-copy"><b>Skins</b><small>Royal Armory</small></span>
+        <span class="hub-dot"></span>
+      </button>
+      <button type="button" class="hub-card" data-hub="raids" title="War Raid Log &amp; Revenge">
+        <span class="hub-ico">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6l7-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="hub-copy"><b>Raid Log</b><small id="hub-sub-raids">Attack &amp; Defense</small></span>
+        <span class="hub-dot"></span>
+      </button>
+    </div>
+
+    <!-- Live PvP War HUD & Action Bar -->
+    <div id="pvp-hud" class="ui hidden">
+      <div class="pvp-hud-side ally"><span class="pvp-hud-lbl">Your Squad</span><b id="pvp-ally-count">0</b></div>
+      <div class="pvp-hud-center">
+        <span id="pvp-rival-name" class="pvp-rival-lbl">vs Rival Kingdom</span>
+        <b id="pvp-timer">02:00</b>
+      </div>
+      <div class="pvp-hud-side dest"><span class="pvp-hud-lbl">Destroyed</span><b id="pvp-dest-pct">0%</b></div>
+      <div class="pvp-hud-side enemy"><span class="pvp-hud-lbl">Rival Guards</span><b id="pvp-enemy-count">0</b></div>
+    </div>
+
+    <div id="pvp-bar" class="ui hidden">
+      <button id="btn-pvp-rally" class="pulse-btn skill-btn sk-soldier" title="War Cry: Surge ally War Army speed &amp; attack (1)">
+        <span class="pulse-ring" id="ring-pvp-rally"></span>
+        <span class="pulse-label">Rally</span>
+        <span class="skill-sub">War Cry</span>
+        <span class="key">1</span>
+      </button>
+      <button id="btn-pvp-volley" class="pulse-btn skill-btn sk-queen" title="Stinger Volley: Strike enemy defenders (2)">
+        <span class="pulse-ring" id="ring-pvp-volley"></span>
+        <span class="pulse-label">Volley</span>
+        <span class="skill-sub">Barrage</span>
+        <span class="key">2</span>
+      </button>
+      <button id="btn-pvp-retreat" class="pvp-retreat-btn" title="Withdraw remaining War Army">Retreat</button>
+    </div>
+
+    <!-- bottom bar -->
+    <div id="bottombar" class="ui hidden">
+      <button id="btn-nest" class="nest-btn" title="Nest (N)">
+        <img id="nest-ico" alt="">
+        <span class="nb-text"><span id="nest-btn-lvl" class="nb-lvl">Nest Lv 1</span><span id="nest-btn-cost" class="nb-cost">Upgrade</span></span>
+        <span class="key">N</span>
+      </button>
+      <div id="place-chip" class="place-chip hidden">
+        <img id="chip-img" alt="">
+        <div class="chip-text"><b id="chip-name"></b><span id="chip-sub"></span></div>
+        <button id="chip-cancel" class="btn-ghost small">Done</button>
+      </div>
+      <div class="bar-right">
+        <div id="battle-info" class="battle-info hidden"><span class="res-label">Raiders left</span><span id="raiders-left" class="num">0</span></div>
+        <button id="btn-skill-soldier" class="pulse-btn skill-btn sk-soldier hidden" title="Soldier Rally: Surge soldiers + summon Vanguard (1)">
+          <span class="pulse-ring" id="ring-skill-soldier"></span>
+          <span class="pulse-label">Rally</span>
+          <span class="skill-sub" id="sub-skill-soldier">Soldiers</span>
+          <span class="key">1</span>
+        </button>
+        <button id="btn-skill-leader" class="pulse-btn skill-btn sk-leader hidden" title="War Leader Earthshatter: AoE stun slam (2)">
+          <span class="pulse-ring" id="ring-skill-leader"></span>
+          <span class="pulse-label">Slam</span>
+          <span class="skill-sub" id="sub-skill-leader">Leader</span>
+          <span class="key">2</span>
+        </button>
+        <button id="btn-skill-queen" class="pulse-btn skill-btn sk-queen hidden" title="Queen's Decree: Royal barrage + Nest heal (3)">
+          <span class="pulse-ring" id="ring-skill-queen"></span>
+          <span class="pulse-label">Decree</span>
+          <span class="skill-sub" id="sub-skill-queen">Queen</span>
+          <span class="key">3</span>
+        </button>
+        <button id="btn-pulse" class="pulse-btn hidden" title="Swarm Burst (Q)">
+          <span class="pulse-ring" id="pulse-ring"></span>
+          <span class="pulse-label">Swarm</span>
+          <span class="key">Q</span>
+        </button>
+        <div class="battle-launch-col">
+          <div id="battle-mode-switch" class="battle-mode-switch" role="group" aria-label="Battle Mode">
+            <button id="bm-sel-colony" type="button" class="bms-btn on" data-bmode="colony">Protect</button>
+            <button id="bm-sel-war" type="button" class="bms-btn" data-bmode="war">War</button>
+          </div>
+          <button id="btn-battle" class="battle-btn" title="Start Battle (Space)">
+            <span id="battle-btn-label">Start Battle</span>
+            <span id="battle-btn-sub" class="wave-sub">Battle 1</span>
+            <span class="key">Space</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div id="mode-tag" class="ui hidden">Build Mode · plan your base, then start the battle</div>
+    <div id="prep-bar" class="ui hidden" aria-live="polite">
+      <span class="prep-bar-title">First Battle Prep</span>
+      <button id="prep-chip-def" type="button" class="prep-chip" title="Open Defenses in Shop"><span class="prep-check">○</span><span>Defenses</span></button>
+      <button id="prep-chip-wall" type="button" class="prep-chip" title="Open Walls in Shop"><span class="prep-check">○</span><span>Walls</span></button>
+      <button id="prep-go-battle" type="button" class="prep-go-btn hidden" title="Start First Battle">Start Battle →</button>
+    </div>
+
+    <!-- selection panel -->
+    <div id="panel" class="ui hidden">
+      <div class="panel-head">
+        <img id="p-img" src="" alt="">
+        <div>
+          <div id="p-name" class="panel-name"></div>
+          <div id="p-level" class="panel-level"></div>
+        </div>
+        <button id="p-close" class="x-btn" aria-label="Close">×</button>
+      </div>
+      <div class="panel-body">
+        <p id="p-desc" class="panel-desc"></p>
+        <div id="p-stats" class="panel-stats"></div>
+        <div id="p-unlocks" class="panel-unlocks"></div>
+      </div>
+      <div id="p-actions" class="panel-actions"></div>
+    </div>
+
+    <!-- shop -->
+    <div id="shop" class="screen hidden dim">
+      <div class="shop-modal">
+        <div class="shop-head">
+          <h2>Shop</h2>
+          <div class="shop-coins"><span class="coin-ico sm"></span><span id="shop-coins" class="num">0</span></div>
+          <button id="shop-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="shop-tabs" class="shop-tabs"></div>
+        <div class="shop-scroll"><div id="shop-grid" class="shop-grid"></div></div>
+        <div class="shop-foot shop-foot-row">
+          <span>Tap an item, then tap the ground to place it. Walls can be painted by dragging.</span>
+          <button id="btn-shop-ad" type="button" class="btn-ad small hidden"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- colony -->
+    <div id="colony" class="screen hidden dim">
+      <div class="shop-modal colony-modal">
+        <div class="shop-head">
+          <h2>Colony Ants</h2>
+          <div class="shop-coins"><span class="coin-ico sm"></span><span id="colony-coins" class="num">0</span></div>
+          <button id="colony-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="colony-grid" class="colony-grid"></div>
+        <div class="shop-foot">Train your ants with coins. Colony Ants stay home to defend your Kingdom.</div>
+      </div>
+    </div>
+
+    <!-- notifications / alerts -->
+    <div id="notifications" class="screen hidden dim">
+      <div class="shop-modal notif-modal">
+        <div class="shop-head">
+          <h2>Kingdom Alerts</h2>
+          <button id="notif-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div class="shop-scroll"><div id="notif-list" class="notif-list"></div></div>
+        <div class="shop-foot">Track ready gifts, nest growth alerts, quests, and incoming bosses.</div>
+      </div>
+    </div>
+
+    <!-- battle mode selector -->
+    <div id="battle-modes" class="screen hidden dim">
+      <div class="shop-modal modes-modal">
+        <div class="shop-head">
+          <h2>Choose Battle Mode</h2>
+          <button id="bm-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div class="modes-grid">
+          <div class="mode-card">
+            <div class="mode-kicker">Defense · Home Nest</div>
+            <h3>Protect Kingdom</h3>
+            <p class="mode-desc">Defend Queen's Nest with your towers, walls, traps, and Colony Ants against wave raiders.</p>
+            <div id="bm-pve-info" class="army-row"><span>Next Wave</span><b>Battle 1</b></div>
+            <button id="bm-pve-go" type="button" class="btn-big small-cta">Start Next Battle</button>
+          </div>
+          <div class="mode-card">
+            <div class="mode-kicker">PvP · Player Nests</div>
+            <h3>War Matchmaking</h3>
+            <p class="mode-desc">Attack a real player kingdom at your Nest Level using your coin-trained War Army.</p>
+            <div id="bm-pvp-info" class="army-row"><span>War Record</span><b>0W / 0L</b></div>
+            <div class="army-dual-actions">
+              <button id="bm-pvp-army" type="button" class="btn-ghost">War Army</button>
+              <button id="bm-pvp-go" type="button" class="btn-primary">Find Match →</button>
+            </div>
+          </div>
+        </div>
+        <div class="shop-foot">Home Colony Ants and War Army creatures never overwrite each other.</div>
+      </div>
+    </div>
+
+    <!-- creatures compendia -->
+    <div id="creatures" class="screen hidden dim">
+      <div class="shop-modal creatures-modal">
+        <div class="shop-head">
+          <h2>Creatures Compendium</h2>
+          <button id="creatures-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="creatures-tabs" class="shop-tabs">
+          <button data-ctab="all" class="on">All</button>
+          <button data-ctab="habitats">War Species</button>
+          <button data-ctab="colony">Colony Ants</button>
+          <button data-ctab="wild">Wild Raiders</button>
+        </div>
+        <div class="shop-scroll"><div id="creatures-grid" class="creatures-grid"></div></div>
+        <div class="shop-foot">Wild creatures unlock by Nest Level and can be bought with coins in War Army.</div>
+      </div>
+    </div>
+
+    <!-- coin-based war army barracks -->
+    <div id="army-hub" class="screen hidden dim">
+      <div class="shop-modal army-modal">
+        <div class="shop-head">
+          <h2>War Army</h2>
+          <div class="shop-coins"><span class="coin-ico sm"></span><span id="army-coins" class="num">0</span></div>
+          <button id="army-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="army-barracks-meta" class="army-strip"></div>
+        <div class="shop-scroll"><div id="army-barracks-grid" class="army-grid"></div></div>
+        <div class="shop-foot">Buy unlocked creatures with coins and upgrade them up to Lv 10. Separate from Home Colony Ants.</div>
+      </div>
+    </div>
+
+    <!-- war matchmaking / raid log (no global leaderboard tab) -->
+    <div id="pvp-arena" class="screen hidden dim">
+      <div class="shop-modal pvp-modal">
+        <div class="shop-head">
+          <h2>War Arena &amp; Raid Log</h2>
+          <div class="shop-coins"><span class="coin-ico sm"></span><span id="pvp-coins" class="num">0</span></div>
+          <button id="pvp-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="pvp-cloud-bar" class="pvp-cloud-bar"></div>
+        <div id="pvp-tabs" class="shop-tabs">
+          <button data-pvptab="match" class="on">Matchmaking</button>
+          <button data-pvptab="raids">Raid Log</button>
+        </div>
+        <div id="pvp-view-match" class="pvp-view">
+          <div id="pvp-squad-strip" class="army-strip"></div>
+          <div class="shop-scroll"><div id="pvp-rivals-grid" class="pvp-rivals-grid"></div></div>
+        </div>
+        <div id="pvp-view-raids" class="pvp-view hidden">
+          <div class="shop-scroll"><div id="pvp-raids-list" class="pvp-raids-list"></div></div>
+        </div>
+        <div class="shop-foot pvp-foot-row">
+          <span id="pvp-foot-note">Matches real players near your Nest Level. Your Home Colony ants are never lost in War.</span>
+          <button id="pvp-scout-btn" type="button" class="btn-ghost small">Search Again</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- live pvp war result -->
+    <div id="pvp-result" class="screen hidden dim">
+      <div class="modal pvp-res-modal">
+        <div id="pvp-res-kicker" class="kicker">War Report</div>
+        <h2 id="pvp-res-title">Rival Nest Breached</h2>
+        <p id="pvp-res-text" class="lede"></p>
+        <div id="pvp-res-stats" class="end-stats"></div>
+        <div id="pvp-res-roster" class="pvp-res-roster"></div>
+        <div class="pvp-res-actions">
+          <button id="pvp-res-next" class="btn-primary">Next Match</button>
+          <button id="pvp-res-exit" class="btn-big">Return to Nest</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- character advisor & dialogue -->
+    <div id="advisor" class="ui hidden speaker-queen" role="status" aria-live="polite">
+      <div class="adv-portrait">
+        <img id="adv-portrait-img" src="assets/queen.webp" loading="lazy" decoding="async" alt="Advisor">
+      </div>
+      <div class="adv-bubble">
+        <div class="adv-top">
+          <div id="adv-name" class="adv-name">Queen Myrra</div>
+          <span id="adv-step" class="adv-step hidden">1 / 8</span>
+        </div>
+        <div id="adv-text" class="adv-text"></div>
+        <div class="adv-foot">
+          <div id="adv-hint" class="adv-hint">Tap to dismiss</div>
+          <div class="adv-actions">
+            <button id="adv-skip" type="button" class="adv-skip hidden">Skip</button>
+            <button id="adv-next" type="button" class="adv-next hidden">Next →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- interactive tutorial spotlight -->
+    <div id="tut-layer" class="ui hidden" aria-hidden="true">
+      <div id="tut-spot" class="tut-spot"></div>
+      <div id="tut-arrow" class="tut-arrow"><span></span></div>
+    </div>
+
+    <div id="toast" class="ui"></div>
+    <div id="banner" class="ui"></div>
+
+    <!-- main menu: painted fairy-tale home -->
+    <div id="menu" class="screen home">
+      <div class="home-scene" aria-hidden="true">
+        <div class="h-bg"></div>
+        <div class="h-rays"></div>
+        <div class="h-fog f-far"></div>
+        <div class="h-ch ch-queen"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/queen.webp" decoding="async" alt=""></div>
+        <div class="h-ch ch-mantis"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/mantis.webp" decoding="async" alt=""></div>
+        <div class="h-fog f-mid"></div>
+        <div class="h-ch ch-leader"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/leader.webp" decoding="async" alt=""></div>
+        <div class="h-ch ch-beetle"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/beetle.webp" decoding="async" alt=""></div>
+        <div class="h-ch ch-spider"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/spider.webp" decoding="async" alt=""></div>
+        <div class="h-ch ch-soldiers"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/soldiers.webp" decoding="async" alt=""></div>
+        <div class="h-walker"><div class="h-ch ch-worker"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-hsrc="assets/home/worker.webp" decoding="async" alt=""></div></div>
+        <div class="h-fog f-near"></div>
+        <canvas id="home-sparks" width="1" height="1"></canvas>
+        <div class="h-vignette"></div>
+        <div class="h-veil"></div>
+      </div>
+      <div class="home-title">
+        <div class="kicker">Build · Defend · Rule</div>
+        <h1>ROOTHOLD</h1>
+        <div class="subtitle">The Burrow Empire</div>
+      </div>
+      <div class="menu-inner">
+        <div class="menu-buttons">
+          <button id="btn-continue" class="btn-big hidden">Continue</button>
+          <button id="btn-new" class="btn-big">Start</button>
+          <button id="btn-menu-story" class="btn-ghost wide">Story</button>
+          <button id="btn-menu-settings" class="btn-ghost wide">Settings</button>
+          <button id="btn-menu-controls" class="btn-ghost wide">Controls</button>
+          <button id="btn-quit" class="btn-ghost wide">Quit</button>
+        </div>
+        <div id="menu-save" class="menu-save"></div>
+        <div id="menu-power" class="menu-power"></div>
+        <div class="menu-user-row"><span id="menu-user" class="menu-user"></span><button id="btn-signin" class="btn-ghost small hidden">Sign in</button></div>
+      </div>
+    </div>
+
+    <!-- daily gifts -->
+    <div id="daily" class="screen hidden dim">
+      <div class="modal daily-modal">
+        <div class="daily-head"><img src="assets/queen.webp" loading="lazy" decoding="async" alt="Queen Myrra"><div><h2>Daily Royal Gifts</h2><p id="daily-streak" class="lede"></p></div></div>
+        <div id="daily-grid" class="daily-grid"></div>
+        <div class="daily-actions"><button id="daily-claim" class="btn-big">Claim</button><button id="daily-ad" type="button" class="btn-ad hidden"></button><button id="daily-close" class="btn-ghost wide">Later</button></div>
+      </div>
+    </div>
+
+    <!-- settings -->
+    <div id="settings" class="screen hidden dim">
+      <div class="modal">
+        <h2>Settings</h2>
+        <label class="set-row"><span>Music</span><input id="set-music" type="range" min="0" max="100"></label>
+        <label class="set-row"><span>Sound effects</span><input id="set-sfx" type="range" min="0" max="100"></label>
+        <div class="set-row"><span>Graphics</span>
+          <div class="seg" id="set-quality">
+            <button data-q="auto">Auto</button><button data-q="high">High</button><button data-q="low">Low</button>
+          </div>
+        </div>
+        <label class="set-row"><span>Damage numbers</span><input id="set-numbers" type="checkbox"></label>
+        <label class="set-row"><span>Advisor tips</span><input id="set-tips" type="checkbox"></label>
+        <div class="set-row"><span>Tutorial</span><button id="btn-replay-tut" type="button" class="btn-ghost small">Replay Tutorial</button></div>
+        <button id="set-done" class="btn-big">Done</button>
+        <button id="set-mainmenu" class="btn-ghost wide hidden">Main Menu</button>
+      </div>
+    </div>
+
+    <!-- controls -->
+    <div id="controls" class="screen hidden dim">
+      <div class="modal">
+        <h2>Controls</h2>
+        <div class="keys">
+          <div><b>Mouse</b> Click to select or place · Drag to move the map · Wheel to zoom</div>
+          <div><b>Touch</b> Tap to select or place · Drag to pan · Pinch to zoom</div>
+          <div><kbd>B</kbd> Shop · <kbd>C</kbd> Colony · <kbd>N</kbd> Nest · <kbd>Space</kbd> Start battle / War</div>
+          <div><kbd>K</kbd> Skins · <kbd>J</kbd> Quests · <kbd>L</kbd> Story · <kbd>T</kbd> Speed</div>
+          <div><kbd>1</kbd> Rally / War Cry · <kbd>2</kbd> Slam / Volley · <kbd>3</kbd> Queen Decree · <kbd>Q</kbd> Swarm Burst</div>
+          <div><kbd>U</kbd> Upgrade · <kbd>M</kbd> Move · <kbd>X</kbd> Sell · <kbd>P</kbd> / <kbd>Esc</kbd> Pause · <kbd>Right-Click</kbd> Cancel</div>
+        </div>
+        <button id="controls-done" class="btn-big">Got it</button>
+      </div>
+    </div>
+
+    <!-- pause -->
+    <div id="pause" class="screen hidden dim">
+      <div class="modal">
+        <h2>Paused</h2>
+        <button id="btn-resume" class="btn-big">Resume</button>
+        <button id="btn-pause-settings" class="btn-ghost wide">Settings</button>
+        <button id="btn-pause-controls" class="btn-ghost wide">Controls</button>
+        <button id="btn-pause-menu" class="btn-ghost wide">Main Menu</button>
+      </div>
+    </div>
+
+    <!-- result -->
+    <div id="result" class="screen hidden dim">
+      <div class="modal">
+        <div id="res-kicker" class="kicker"></div>
+        <h2 id="res-title"></h2>
+        <p id="res-text" class="lede"></p>
+        <div id="res-stats" class="end-stats"></div>
+        <div class="res-actions">
+          <button id="btn-result-ad" type="button" class="btn-ad hidden"></button>
+          <button id="btn-continue-build" class="btn-big">Back to Base</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- confirm -->
+    <div id="confirm" class="screen hidden dim">
+      <div class="modal">
+        <h2 id="confirm-title">Are you sure?</h2>
+        <p id="confirm-text" class="lede"></p>
+        <button id="confirm-yes" class="btn-big">Yes</button>
+        <button id="confirm-no" class="btn-ghost wide">Cancel</button>
+      </div>
+    </div>
+
+    <!-- First Battle Preparation Phase Prompt -->
+    <div id="prep-modal" class="screen hidden dim" role="dialog" aria-modal="true" aria-labelledby="prep-title">
+      <div class="modal prep-modal">
+        <div class="prep-head">
+          <img src="assets/queen.webp" loading="lazy" decoding="async" alt="Queen Myrra">
+          <div class="prep-head-copy">
+            <div class="kicker">First Battle Preparation</div>
+            <h2 id="prep-title">Prepare Your Kingdom</h2>
+          </div>
+        </div>
+        <p class="lede prep-lede">Raiders are gathering at the forest edge! Before your first battle begins, visit the <b>Shop</b> to build <b>Defenses</b> and place <b>Walls</b> around the Queen's Nest.</p>
+        <div class="prep-tips">
+          <div class="prep-tip">
+            <b>Defenses</b>
+            <span>Place towers like Acid Spitters to shoot down incoming raiders.</span>
+          </div>
+          <div class="prep-tip">
+            <b>Walls</b>
+            <span>Protect the Nest with Twig Fences—drag across the ground to build lines fast.</span>
+          </div>
+        </div>
+        <div class="prep-actions">
+          <button id="prep-open-shop" type="button" class="btn-big">OPEN SHOP</button>
+          <button id="prep-dismiss" type="button" class="btn-ghost wide">Continue to Base</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Story Mode & Cutscenes -->
+    <div id="story" class="screen hidden dim">
+      <div class="shop-modal story-modal">
+        <div class="shop-head">
+          <h2>Queen Myrra's Chronicle</h2>
+          <div id="story-progress" class="story-badge">Chapter 1 of 5</div>
+          <button id="story-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="story-chapters" class="story-tabs"></div>
+        <div class="story-stage">
+          <div class="story-art-wrap">
+            <img id="story-img" alt="Story Cutscene" referrerpolicy="no-referrer">
+            <div class="story-art-vignette"></div>
+            <div class="story-boss-tag" id="story-boss-tag"></div>
+          </div>
+          <div class="story-copy">
+            <div id="story-kicker" class="kicker">Chapter 1</div>
+            <h3 id="story-title">Burrow Awakening</h3>
+            <p id="story-text" class="story-text"></p>
+            <div class="story-meta">
+              <div id="story-goal" class="story-goal"></div>
+              <div id="story-reward" class="story-reward"></div>
+            </div>
+            <div class="story-actions">
+              <button id="story-prev" class="btn-ghost">Prev</button>
+              <button id="story-next" class="btn-ghost">Next</button>
+              <button id="story-claim" class="btn-primary hidden">Claim Reward</button>
+              <button id="story-play" class="btn-big small-cta">Continue Chronicle</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Quests & Achievements -->
+    <div id="quests" class="screen hidden dim">
+      <div class="shop-modal quests-modal">
+        <div class="shop-head">
+          <h2>Quests &amp; Achievements</h2>
+          <div class="shop-coins"><span class="coin-ico sm"></span><span id="quests-coins" class="num">0</span></div>
+          <button id="quests-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="quests-tabs" class="shop-tabs">
+          <button data-qtab="quests" class="on">Royal Quests</button>
+          <button data-qtab="achievements">Achievements</button>
+        </div>
+        <div class="shop-scroll"><div id="quests-list" class="quests-list"></div></div>
+        <div class="shop-foot">Complete targets across battles and base-building to claim bonus coins and rare skins.</div>
+      </div>
+    </div>
+
+    <!-- Skins Armory -->
+    <div id="skins" class="screen hidden dim">
+      <div class="shop-modal skins-modal">
+        <div class="shop-head">
+          <h2>Royal Armory · Skins</h2>
+          <div class="shop-coins"><span class="coin-ico sm"></span><span id="skins-coins" class="num">0</span></div>
+          <button id="skins-close" class="x-btn" aria-label="Close">×</button>
+        </div>
+        <div id="skins-tabs" class="shop-tabs">
+          <button data-stab="nest" class="on">The Nest</button>
+          <button data-stab="queen">Queen Myrra</button>
+          <button data-stab="leader">War Leader</button>
+          <button data-stab="soldier">Soldier Ants</button>
+        </div>
+        <div class="skins-layout">
+          <div class="shop-scroll"><div id="skins-grid" class="skins-grid"></div></div>
+          <div id="skin-preview-box" class="skin-preview-box">
+            <div class="skin-stage">
+              <canvas id="skin-preview-canvas" class="hidden" width="380" height="270"></canvas>
+              <img id="skin-preview-art" alt="Skin Concept Art" referrerpolicy="no-referrer">
+              <div id="skin-preview-badge" class="skin-preview-badge">Selected</div>
+              <div class="skin-drag-hint hidden" id="skin-drag-hint">Drag to rotate 3D design</div>
+              <div id="skin-view-toggle" class="skin-view-toggle">
+                <button type="button" data-view="art" class="on">Concept Art</button>
+                <button type="button" data-view="3d">3D Model</button>
+              </div>
+            </div>
+            <div class="skin-preview-info">
+              <h3 id="skin-preview-title">Sunlit Burrow</h3>
+              <div id="skin-preview-features" class="skin-preview-features"></div>
+              <p id="skin-preview-desc" class="skin-preview-desc"></p>
+              <div class="skin-preview-foot">
+                <span id="skin-preview-hint" class="skin-preview-hint"></span>
+                <button id="skin-preview-action" class="btn-big small-cta">Equipped</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="shop-foot">Inspect each concept art or switch to 3D Model before unlocking. Equipped skins update live in the kingdom.</div>
+      </div>
+    </div>
+
+    <div id="goodbye" class="screen hidden"><div class="modal"><h2>See you soon</h2><p class="lede">Your kingdom is saved. You can close this tab.</p><button id="btn-back-menu" class="btn-ghost wide">Back to menu</button></div></div>
+    <div id="rotate" class="screen hidden"><div class="modal rotate-modal"><div class="rotate-icon"><svg viewBox="0 0 64 64" width="60" height="60"><rect x="18" y="8" width="28" height="48" rx="5" fill="none" stroke="#ffd36a" stroke-width="3"/><circle cx="32" cy="49" r="2.2" fill="#ffd36a"/><path d="M52 24a16 16 0 0 1 2 14m-4 2l4-2-2-4" fill="none" stroke="#9ccc55" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div><h2>Landscape Mode Required</h2><p class="lede">Turn your device sideways to command your burrow empire.</p></div></div>
+    <div id="debug" class="ui hidden"></div>
+  </div>
+</div>
+<script src="three.min.js"></script>
+<script src="models.js"></script>
+<script src="leaf-transition.js"></script>
+<script src="ui-shell.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
